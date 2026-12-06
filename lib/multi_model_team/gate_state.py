@@ -48,13 +48,21 @@ def worktree_tree(repo: Path) -> str:
         ).stdout.strip()
 
 
-def record_pass(repo: Path, tree: str, base: str, result_file: str) -> Path:
+def record_pass(repo: Path, tree: str, base: str, result_file: str, reviewer: dict | None = None) -> Path:
+    """reviewer：这次是谁审的（类别、型号、档位、是否深审、是否备用审查者）。
+    推送关卡复用标记前会拿它和当前配置再比一次：配置后来调高了，旧标记就不算数。"""
     d = state_dir(repo) / "review-pass"
     d.mkdir(exist_ok=True)
     path = d / f"{tree}.json"
     c.write_json(
         path,
-        {"tree": tree, "base": base, "result": result_file, "time": _dt.datetime.now().isoformat(timespec="seconds")},
+        {
+            "tree": tree,
+            "base": base,
+            "result": result_file,
+            "reviewer": reviewer,
+            "time": _dt.datetime.now().isoformat(timespec="seconds"),
+        },
     )
     return path
 

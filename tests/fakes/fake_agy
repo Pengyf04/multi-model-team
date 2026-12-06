@@ -6,8 +6,16 @@ import os
 import sys
 import time
 
+# 真 agy 的 stream-json 输入：标准输入里每行一条 {"event": "user", "message": {...}}
+stdin = sys.stdin.read() if "--input-format" in sys.argv else ""
+prompt = ""
+for line in stdin.splitlines():
+    msg = json.loads(line)
+    if msg.get("event") == "user":
+        prompt = msg["message"]["content"]
+
 with open(os.environ["FAKE_LOG"], "a", encoding="utf-8") as f:
-    record = {"argv": sys.argv[1:], "cwd": os.getcwd()}
+    record = {"argv": sys.argv[1:], "cwd": os.getcwd(), "stdin": stdin, "prompt": prompt}
     if os.environ.get("FAKE_AGY_LIST"):  # 记录工作目录里能看到的全部文件
         record["files"] = sorted(
             os.path.relpath(os.path.join(d, n), os.getcwd()) for d, _, names in os.walk(os.getcwd()) for n in names
@@ -40,18 +48,27 @@ if os.environ.get("FAKE_AGY_WRITE"):
         f.write("x")
 
 status = os.environ.get("FAKE_AGY_STATUS", "SUCCESS")
+if "-p" in sys.argv or "--print" in sys.argv or not prompt:
+    sys.exit("fake agy：任务内容必须从标准输入传入，不能放在命令行参数里")
+print(json.dumps({"event": "init", "conversation_id": "conv-1", "init": {"model": "x"}}))
+print(json.dumps({"event": "step_update", "step_update": {"state": "DONE", "step_type": "agent_response"}}))
+if os.environ.get("FAKE_AGY_NO_RESULT"):
+    sys.exit(0)
 print(
     json.dumps(
         {
-            "conversation_id": "conv-1",
-            "status": status,
-            "response": os.environ["FAKE_REVIEW_JSON"]
-            if "--json-schema" in sys.argv and os.environ.get("FAKE_REVIEW_JSON")
-            else f"回答，见 {os.getcwd()}/a.txt\n",
-            "error": "boom" if status != "SUCCESS" else None,
-            "duration_seconds": 0.1,
-            "num_turns": 1,
-            "usage": {"total_tokens": 10},
+            "event": "result",
+            "result": {
+                "conversation_id": "conv-1",
+                "status": status,
+                "response": os.environ["FAKE_REVIEW_JSON"]
+                if "--json-schema" in sys.argv and os.environ.get("FAKE_REVIEW_JSON")
+                else f"回答，见 {os.getcwd()}/a.txt\n",
+                "error": "boom" if status != "SUCCESS" else None,
+                "duration_seconds": 0.1,
+                "num_turns": 1,
+                "usage": {"total_tokens": 10},
+            },
         }
     )
 )

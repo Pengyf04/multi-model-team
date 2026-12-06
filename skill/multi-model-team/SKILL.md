@@ -33,7 +33,7 @@ disable-model-invocation: true
 - `codex-worktree create|list|remove <仓库> <名字>`：写代码角色的独立工作台，分支 `codex/<名字>`
 - `role-work [--resume 会话ID] [--run-dir 目录] <模型参数> <工作台> -`
 - `role-review [--uncommitted|--base 分支] [--round N --previous 上轮result.json] [--run-dir 目录] <模型参数> <仓库>`
-- `review-gate install|uninstall|status|reset <仓库>`：推送前关卡（git pre-push 钩子），推送时依次跑 项目自检 → 守卫检查 → 审查。**关卡用配置文件里固定的模型，不跟随本次组队**：只有本次审查用的正是关卡那个模型、档位不低于它时，通过后才留下"已审"标记、推送时不重复审；换了别的模型或更低的档位，推送时关卡会用固定模型再审一次（结果里的 `stamp_note` 会说明）
+- `review-gate install|uninstall|status|reset <仓库>`：推送前关卡（git pre-push 钩子），推送时依次跑 项目自检 → 守卫检查 → 审查。**关卡用配置文件里固定的模型，不跟随本次组队**：只有本次审查用的正是关卡那个模型、档位不低于它时，通过后才留下"已审"标记、推送时不重复审；换了别的模型或更低的档位、或命令报告实际跑的模型和指定的不一致，推送时关卡会用固定模型再审一次（结果里的 `stamp_note` 会说明）
 - `guard-check <仓库> [--update-baseline]`：执行守卫规则；`--update-baseline` 只登记新规则的欠账或下调欠账，不能调高
 
 `<模型参数>` 一律写成 `--team-file <本次的 team.json>`，不要手写型号，也不要省略：省略了命令会改用配置里的默认模型，而不是用户这次选的。该角色没有指派时命令会拒绝运行（退出码 2），那份活由你自己做。
@@ -52,7 +52,7 @@ disable-model-invocation: true
 4a. **组队没定不动手**：[0] 的角色、模型、参数全部确定并保存之前，不做方案设计，不改任何文件；这期间只允许为了判断需要哪些角色而看一眼项目结构。
 5. 装依赖、联网测试、合并分支由你做；**提交和推送要先得到用户同意**。
 6. 长耗时调用（role-ask、role-work、role-review）用后台方式运行，等完成通知，不要轮询；等待期间做你自己那部分。
-   因为你会同时改项目文件，**调用 role-ask 一律加 `--isolate`**（顾问在副本里读代码），否则你自己的改动会被误判为顾问改的。
+   因为你会同时改项目文件，**调用 role-ask 一律加 `--isolate`**（顾问在副本里读代码），否则你自己的改动会被误判为顾问改的。顾问是 Codex 时命令会先自检隔离是否生效，报"没能建立隔离"就如实告诉用户，请用户决定换 Gemini 或 Claude 当顾问，不要去掉 `--isolate` 重试。
 7. 每进入一个新步骤，向用户播报一行进度，例如「[3/7] 写代码角色（Codex）在写数据导出模块，我同时做页面」。
 8. **不自己绕过推送前关卡**：不用 `git push --no-verify`，不设 `MULTI_MODEL_TEAM_ALLOW_PUSH`，除非用户在对话里明确要求放行并给了原因。
 

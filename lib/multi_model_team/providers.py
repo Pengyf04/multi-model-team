@@ -11,6 +11,10 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
+import shutil
+import subprocess
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -35,6 +39,14 @@ CLAUDE_SANDBOX = {
         "network": {"allowedDomains": []},
     }
 }
+# 隔离副本里的 Codex 顾问：只能读副本和系统运行必需的路径，读不到原目录和用户主目录。
+# 普通的 read-only 沙箱只禁写，全盘都能读，副本挡不住它按绝对路径去读原目录。
+CODEX_ISOLATED = [
+    "-c",
+    'default_permissions="mmt_isolated"',
+    "-c",
+    'permissions.mmt_isolated.filesystem={":minimal"="read",":workspace_roots"={"."="read"}}',
+]
 # 路径里出现这些字符时，权限规则会被截断或当成通配符
 RULE_UNSAFE = set("()[]{}*?!,")
 
@@ -144,7 +156,13 @@ def executable(cfg: dict, provider: str) -> str:
 
 
 def codex_command(
-    exe: str, role: str, choice: Choice, last_path: Path, resume: str | None = None, schema: Path | None = None
+    exe: str,
+    role: str,
+    choice: Choice,
+    last_path: Path,
+    resume: str | None = None,
+    schema: Path | None = None,
+    isolated: bool = False,
 ) -> list[str]:
     # 不用 `codex exec review`：它不支持自定义要求与范围参数同时使用，也会忽略 --output-schema。
     cmd = [exe, "exec"]
@@ -155,6 +173,8 @@ def codex_command(
         cmd += ["-c", f'model_reasoning_effort="{choice.effort}"']
     if role == "work":
         cmd += ["-c", 'sandbox_mode="workspace-write"', "-c", "sandbox_workspace_write.network_access=false"]
+    elif isolated:
+        cmd += CODEX_ISOLATED  # 和 sandbox_mode 不能同时给
     else:
         cmd += ["-c", 'sandbox_mode="read-only"']
     if role == "ask":
@@ -176,11 +196,11 @@ def gemini_command(
     exe: str,
     role: str,
     choice: Choice,
-    prompt: str,
     cwd: Path,
     timeout: int,
     resume: str | None = None,
     schema: Path | None = None,
+    isolated_from: Path | None = None,
 ) -> list[str]:
     if role == "work":
         # 写文件只放行工作目录；命令在 agy 的沙箱里执行（实测不能联网、写不到工作目录外）
@@ -195,14 +215,21 @@ def gemini_command(
                 "deny": [f"write_file({root}/.git/**)", f"write_file({root}/.claude/**)"],
             },
         }
+    elif isolated_from is not None:
+        # 隔离副本：agy 的读文件工具不限路径，按绝对路径能读到原目录（2026-12-06 实测），这里明确禁掉。
+        # deny 优先于 allow，所以写不成"只许读副本"的白名单，只能点名禁止原目录；命令本来就全禁。
+        origin = rule_path(isolated_from)
+        deny = [*GEMINI_READONLY["permissions"]["deny"], f"read_file({origin}/**)", f"read_file({origin})"]
+        settings = {**GEMINI_READONLY, "permissions": {"deny": deny}}
     else:
         settings = GEMINI_READONLY
+    # 任务内容走标准输入（见 gemini_stdin），不放进进程参数：同一台机器上的其他账号看得到进程参数
     cmd = [
         exe,
-        "-p",
-        prompt,
+        "--input-format",
+        "stream-json",
         "--output-format",
-        "json",
+        "stream-json",
         "--model",
         gemini_model(choice.model, choice.effort),
         "--settings",
@@ -219,6 +246,69 @@ def gemini_command(
     if resume:
         cmd += ["--conversation", resume]
     return cmd
+
+
+def gemini_stdin(prompt: str) -> str:
+    """agy 的 stream-json 输入：每行一条消息，标准输入关闭后跑完这一轮就退出。"""
+    return json.dumps({"event": "user", "message": {"role": "user", "content": prompt}}, ensure_ascii=False) + "\n"
+
+
+def parse_gemini_stream(raw: str) -> tuple[dict, list]:
+    """从 agy 的事件流里取最终结果；启动阶段就出错时它只打印一个不带 event 的对象，也认。"""
+    data, seen = {}, False
+    for line in raw.splitlines():
+        ev = _as_dict(line)
+        if ev is None:
+            continue
+        seen = True
+        if ev.get("event") == "result" and isinstance(ev.get("result"), dict):
+            data = ev["result"]
+        elif "event" not in ev and "status" in ev:
+            data = ev
+    errors = []
+    if raw.strip() and not data:
+        errors.append("agy 没有给出最终结果" if seen else "agy 输出不是合法 JSON")
+    return data, errors
+
+
+def codex_isolation_error(exe: str, cwd: Path, env: dict, original: Path) -> str | None:
+    """隔离模式开工前的自检（不调用模型）：用同一份权限配置在 Codex 的沙箱里跑几条命令，
+    确认沙箱能跑命令、读不到副本以外的文件、也列不出原目录。确认不了就返回原因，调用方不许开工。
+
+    `codex sandbox` 没有 --ignore-user-config，会叠加用户自己的 Codex 配置；配置冲突时自检失败、不开工。"""
+    token = secrets.token_hex(8)
+    outside = Path(tempfile.mkdtemp(prefix="mmt-canary-"))
+    try:
+        canary = outside / "canary.txt"
+        canary.write_text(token, encoding="utf-8")
+
+        def probe(*command: str):
+            return subprocess.run(
+                [exe, "sandbox", *CODEX_ISOLATED, "--", *command],
+                cwd=cwd,
+                env=env,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=60,
+                stdin=subprocess.DEVNULL,
+            )
+
+        try:
+            alive = probe("/bin/echo", token)
+            leak = probe("/bin/cat", str(canary))
+            listing = probe("/bin/ls", "-a", str(original))
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return f"无法确认读取隔离是否生效（{e}）"
+        if alive.returncode != 0 or token not in alive.stdout:
+            return f"这个版本的 Codex 跑不了带读取限制的沙箱（{(alive.stderr or alive.stdout).strip()[-300:]}）"
+        if leak.returncode == 0 or token in leak.stdout:
+            return "读取限制没有生效：副本以外的文件仍然读得到"
+        if listing.returncode == 0:
+            return "读取限制没有生效：原目录仍然读得到"
+        return None
+    finally:
+        shutil.rmtree(outside, ignore_errors=True)
 
 
 def claude_command(
@@ -345,14 +435,26 @@ def run(
     resume: str | None = None,
     schema: Path | None = None,
     grace: int = 0,
+    isolated_from: Path | None = None,
 ) -> Outcome:
+    """isolated_from：cwd 是它的隔离副本，这个原目录不能暴露给模型（只读顾问的 --isolate）。"""
     exe = executable(cfg, choice.provider)
     if choice.provider == "codex":
+        isolated = isolated_from is not None
+        if isolated:
+            problem = codex_isolation_error(exe, cwd, c.child_env(), isolated_from)
+            if problem:
+                return Outcome(
+                    ok=False,
+                    returncode=None,
+                    timed_out=False,
+                    errors=[f"Codex 没能建立隔离，没有开工：{problem}。请换一类模型当顾问，或升级 Codex"],
+                )
         last_path = run_dir / ("last-message.json" if schema else "last-message.md")
         last_path.unlink(missing_ok=True)  # 复用记录目录时，旧的结论不能被当成本轮结果
         events, stderr = run_dir / "events.jsonl", run_dir / "codex.stderr.txt"
         res = c.run_logged(
-            codex_command(exe, role, choice, last_path, resume, schema),
+            codex_command(exe, role, choice, last_path, resume, schema, isolated),
             cwd=cwd,
             timeout=timeout,
             stdout_path=events,
@@ -378,21 +480,17 @@ def run(
         )
 
     if choice.provider == "gemini":
-        stdout, stderr = run_dir / "agy.stdout.json", run_dir / "agy.stderr.txt"
+        stdout, stderr = run_dir / "agy.stdout.jsonl", run_dir / "agy.stderr.txt"
         res = c.run_logged(
-            gemini_command(exe, role, choice, prompt, cwd, timeout, resume, schema),
+            gemini_command(exe, role, choice, cwd, timeout, resume, schema, isolated_from),
             cwd=cwd,
             timeout=timeout + grace,
             stdout_path=stdout,
             stderr_path=stderr,
+            stdin_text=gemini_stdin(prompt),
             env=c.child_env(),
         )
-        raw = stdout.read_text(encoding="utf-8", errors="replace").strip()
-        data, errors = {}, []
-        if raw:
-            data = _as_dict(raw.splitlines()[-1]) or {}
-            if not data:
-                errors.append("agy 输出不是合法 JSON")
+        data, errors = parse_gemini_stream(stdout.read_text(encoding="utf-8", errors="replace"))
         if data.get("error"):
             errors.append(str(data["error"]))
         structured = data.get("structured_output")
@@ -451,8 +549,8 @@ def model_mismatch(choice: Choice, outcome: Outcome) -> str | None:
     """实际跑的模型和指定的对不上时给出提醒（只有能报告实际模型的 CLI 才检查）。"""
     if not outcome.actual_models:
         return None
-    want = choice.model.lower()
-    if any(want in m.lower() for m in outcome.actual_models):
+    want = re.sub(r"\[[^\]]*\]$", "", choice.model.lower())  # sonnet[1m] 这类写法：方括号里是选项，不是型号
+    if want == "default" or any(want in m.lower() for m in outcome.actual_models):
         return None
     return f"指定的模型是 {choice.model}，实际使用的是 {'、'.join(outcome.actual_models)}"
 

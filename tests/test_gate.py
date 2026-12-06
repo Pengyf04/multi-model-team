@@ -6,7 +6,7 @@ import subprocess
 import unittest
 from pathlib import Path
 
-from test_wrappers import BLOCKING, Base, git
+from test_wrappers import BIN, BLOCKING, Base, git
 
 PASS_JSON = json.dumps({"summary": "没问题", "findings": []})
 
@@ -379,6 +379,57 @@ class GateTargetTest(GateBase):
         last = self.review_calls()[-1]["stdin"]
         self.assertNotIn("第二轮", last, "换了推送目标和范围，应从第 1 轮全面审查")
         self.assertIn(f"git diff {init}...", last)
+
+
+class GateReviewerTest(GateBase):
+    """推送审查第 1 轮（角色与模型可选）挡回问题的回归测试。"""
+
+    def reviewer(self, lines):
+        cfg = Path(self.env["MULTI_MODEL_TEAM_CONFIG"])
+        cfg.write_text(
+            cfg.read_text().replace(
+                '[codex_review]\nmodel = "sol-test"\neffort = "high"', "[codex_review]\n" + lines, 1
+            )
+        )
+        self.assertIn(lines, cfg.read_text())
+
+    def test_gate_does_not_accept_a_pass_from_another_model(self):
+        self.reviewer('provider = "claude"\nmodel = "opus"')  # 假 claude 实际跑的是 claude-sonnet-5-5
+        code, out = self.push()
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("不一致", out)
+        self.assertIsNone(self.remote_head())
+
+    def test_binary_change_goes_to_the_fallback_reviewer_instead_of_blocking_forever(self):
+        self.reviewer('provider = "claude"\nmodel = "sonnet"\nfallback_model = "sol-backup"\nfallback_effort = "high"')
+        (self.repo / "logo.png").write_bytes(b"\x89PNG\x00\x01\n")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "logo")
+        code, out = self.push()
+        self.assertEqual(code, 0, out)
+        self.assertIn("备用审查者", out)
+        reviewers = [x["argv"] for x in self.calls() if "--output-schema" in x["argv"]]
+        self.assertEqual(len(reviewers), 1)
+        self.assertIn("sol-backup", reviewers[0])
+
+    def test_old_stamp_is_not_reused_after_the_config_is_raised(self):
+        code, out = self.push()
+        self.assertEqual(code, 0, out)
+        (self.repo / "b.txt").write_text("more\n")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "more")
+        res = subprocess.run(
+            [str(BIN / "codex-review"), str(self.repo), "--base", "origin/main", "--json"],
+            env={**self.env, "FAKE_REVIEW_JSON": PASS_JSON},
+            capture_output=True,
+            text=True,
+        )
+        self.assertTrue(json.loads(res.stdout)["pass_record"], res.stdout)
+        self.reviewer('model = "sol-test"\neffort = "xhigh"')  # 留标记之后把关卡档位调高
+        before = len(self.review_calls())
+        code, out = self.push()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(self.review_calls()), before + 1, "旧标记是按较低档位留的，关卡要重新审")
 
 
 if __name__ == "__main__":

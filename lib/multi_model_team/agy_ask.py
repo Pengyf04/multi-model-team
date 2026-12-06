@@ -1,4 +1,4 @@
-"""agy-ask / role-ask：以只读顾问身份调用模型（默认 Gemini，经 Antigravity CLI `agy -p`）。"""
+"""agy-ask / role-ask：以只读顾问身份调用模型（默认 Gemini，经 Antigravity CLI `agy`）。"""
 
 from __future__ import annotations
 
@@ -120,6 +120,8 @@ def main(argv: list[str] | None = None, prog: str = "agy-ask") -> int:
         target = Path(args.dir).expanduser().resolve()
         if not target.is_dir():
             raise c.UsageError(f"目录不存在：{target}")
+        if args.isolate and choice.provider == "gemini":
+            pv.rule_path(target)  # 隔离时要写一条"禁止读原目录"的规则，路径写不进规则就不开工
         task = c.read_task(args.task)
         timeout = c.parse_duration(args.timeout or section.get("timeout", "15m"))
         grace = c.parse_duration(section.get("kill_grace", "60s"))
@@ -150,6 +152,7 @@ def main(argv: list[str] | None = None, prog: str = "agy-ask") -> int:
             run_dir=run_dir,
             resume=args.resume,
             grace=grace,
+            isolated_from=target if args.isolate else None,
         )
         modified = c.tree_fingerprint(workdir) != before
     finally:

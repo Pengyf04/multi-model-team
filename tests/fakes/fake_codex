@@ -30,6 +30,16 @@ if argv[:2] == ["debug", "models"]:  # team-models 取型号列表
     print(os.environ.get("FAKE_CODEX_MODELS") or json.dumps({"models": models}))
     sys.exit(0)
 
+if argv[:1] == ["sandbox"]:  # 隔离模式开工前的自检：在沙箱里跑一条命令，不调用模型
+    command = argv[argv.index("--") + 1 :]
+    if os.environ.get("FAKE_CODEX_NO_SANDBOX"):  # 老版本：不认识这套权限配置
+        sys.exit("error: unknown configuration")
+    assert 'default_permissions="mmt_isolated"' in argv and any(":workspace_roots" in a for a in argv), argv
+    leak = os.environ.get("FAKE_CODEX_SANDBOX_LEAK", "")  # cat：读得到副本外的文件；ls：列得出原目录
+    if command[0].endswith(("cat", "ls")) and not command[0].endswith(leak or "\0"):
+        sys.exit(f"{command[0]}: {command[-1]}: Operation not permitted")  # 真沙箱：副本以外读不到
+    sys.exit(subprocess.run(command).returncode)
+
 time.sleep(float(os.environ.get("FAKE_SLEEP", "0")))
 out_path = argv[argv.index("-o") + 1]
 

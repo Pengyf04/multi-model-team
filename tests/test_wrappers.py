@@ -87,8 +87,8 @@ class AgyAskTest(Base):
         for flag in ("--sandbox", "--disable-slash-commands"):
             self.assertIn(flag, argv)
         self.assertEqual(argv[argv.index("--model") + 1], "gem-test")
-        self.assertEqual(argv[argv.index("--output-format") + 1], "json")
-        prompt = argv[argv.index("-p") + 1]
+        self.assertEqual(argv[argv.index("--output-format") + 1], "stream-json")
+        prompt = self.calls()[0]["prompt"]
         self.assertIn("只读", prompt)
         self.assertIn("独立出一份方案", prompt)
         self.assertTrue(prompt.rstrip().endswith("出个方案"))
@@ -98,7 +98,8 @@ class AgyAskTest(Base):
         code, _, _ = self.run_bin("agy-ask", str(self.repo), "-", stdin="来自标准输入的任务")
         self.assertEqual(code, 0)
         argv = self.calls()[0]["argv"]
-        self.assertIn("来自标准输入的任务", argv[argv.index("-p") + 1])
+        self.assertIn("来自标准输入的任务", self.calls()[0]["prompt"])
+        self.assertNotIn("来自标准输入的任务", " ".join(argv))
 
     def test_workspace_modified_is_flagged(self):
         code, r, _ = self.run_bin("agy-ask", str(self.repo), "问题", env={"FAKE_AGY_WRITE": "evil.txt"})
@@ -138,7 +139,7 @@ class AgyAskTest(Base):
         self.run_bin("agy-ask", str(self.repo), "追问", "--resume", "conv-9")
         argv = self.calls()[0]["argv"]
         self.assertEqual(argv[argv.index("--conversation") + 1], "conv-9")
-        self.assertEqual(argv[argv.index("-p") + 1], "追问")
+        self.assertEqual(self.calls()[0]["prompt"], "追问")
 
     def test_agy_error(self):
         code, r, _ = self.run_bin("agy-ask", str(self.repo), "问题", env={"FAKE_AGY_STATUS": "ERROR"})

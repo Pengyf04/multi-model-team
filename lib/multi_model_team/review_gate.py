@@ -221,6 +221,14 @@ def review(repo: Path, branch: str, base: str | None, local_sha: str) -> int:
     tree = gate_state.commit_tree(repo, local_sha)
     rec = gate_state.find_pass(repo, tree, base)
     if rec:
+        try:  # 标记是按当时的配置留的：配置后来调高了（或标记来自老版本），就不算数，重新审
+            from . import codex_review
+
+            if not codex_review.stamp_valid(c.load_config().get("codex_review", {}), rec):
+                rec = None
+        except c.UsageError:
+            rec = None
+    if rec:
         print(f"[3/3] Codex 审查：这份代码 {rec['time']} 已审查通过，不重复审")
         gate_state.log(repo, f"PASS(已审) {branch} {tree}")
         return c.EXIT_OK
@@ -232,7 +240,7 @@ def review(repo: Path, branch: str, base: str | None, local_sha: str) -> int:
         rounds = None
     round_no = rounds["round"] + 1 if rounds else 1
     cmd = [str(c.ROOT / "bin" / "codex-review"), str(repo), "--json", "--round", str(round_no)]
-    cmd += ["--expect-head", local_sha]
+    cmd += ["--expect-head", local_sha, "--fallback-codex"]
     cmd += ["--base", base] if base else ["--all"]
     if rounds:
         cmd += ["--previous", rounds["result"]]
@@ -253,6 +261,15 @@ def review(repo: Path, branch: str, base: str | None, local_sha: str) -> int:
     st = result.get("status")
     review_md = Path(result.get("run_dir", "")) / "review.md"
     body = review_md.read_text(encoding="utf-8") if review_md.exists() else ""
+    if result.get("fallback_note"):
+        print(f"  {result['fallback_note']}")
+    if st == "PASS" and result.get("model_mismatch"):
+        # 审查通过了，但 CLI 报告实际跑的不是配置里的模型：这不是关卡承诺的那次审查，不放行
+        gate_state.log(repo, f"MODEL_MISMATCH {branch} {result.get('run_dir')}")
+        return fail(
+            f"审查实际使用的模型和配置不一致（{result['model_mismatch']}），这次通过不算数。"
+            f"请把配置里的模型名写成完整型号后重试，或者{ALLOW_HINT}"
+        )
     if st == "PASS":
         gate_state.clear_rounds(repo, branch)
         gate_state.log(repo, f"PASS {branch} 第{round_no}轮 {result.get('run_dir')}")

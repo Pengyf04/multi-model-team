@@ -24,7 +24,10 @@ class AskRoleTest(Base):
         self.assertEqual((code, r["provider"], r["model"], r["tool"]), (0, "gemini", "gem-test", "role-ask"))
         settings = json.loads(opt(self.calls()[0]["argv"], "--settings"))
         self.assertEqual(settings["permissions"]["deny"], ["write_file(*)", "command(*)"])
-        self.assertNotIn("只读命令", opt(self.calls()[0]["argv"], "-p"), "Gemini 的命令一律被禁，不能提示它去运行")
+        call = self.calls()[0]
+        self.assertNotIn("只读命令", call["prompt"], "Gemini 的命令一律被禁，不能提示它去运行")
+        self.assertNotIn("问题", " ".join(call["argv"]), "任务内容不能出现在进程参数里，别的账号看得到")
+        self.assertEqual(opt(call["argv"], "--input-format"), "stream-json")
 
     def test_gemini_effort_goes_into_model_name(self):
         self.run_bin("role-ask", str(self.repo), "问题", "--model", "gemini-4-neon-high", "--effort", "low")
@@ -153,6 +156,67 @@ class AskRoleTest(Base):
         code, _, res = self.run_bin("role-work", str(self.repo), "任务", "--effort", "minimal")
         self.assertEqual(code, 0, res.stdout + res.stderr)
         self.assertIn('model_reasoning_effort="minimal"', self.calls()[0]["argv"])
+
+    def test_codex_isolated_advisor_cannot_read_outside_the_copy(self):
+        common = ["role-ask", str(self.repo), "问题", "--provider", "codex", "--model", "gpt-x", "--isolate"]
+        code, r, res = self.run_bin(*common)
+        self.assertEqual(code, 0, res.stdout + res.stderr)
+        probes = [x["argv"] for x in self.calls() if x["argv"][0] == "sandbox"]
+        self.assertEqual(len(probes), 3, "开工前要先在沙箱里自检：能跑命令、读不到副本以外、列不出原目录")
+        argv = self.calls()[-1]["argv"]
+        self.assertEqual(argv[0], "exec")
+        self.assertIn('default_permissions="mmt_isolated"', argv)
+        self.assertNotIn('sandbox_mode="read-only"', argv, "普通只读沙箱全盘可读，隔离模式不能用它")
+        self.assertEqual(probes[0][1:5], argv[argv.index('default_permissions="mmt_isolated"') - 1 :][:4])
+
+    def test_codex_isolation_that_cannot_be_proven_does_not_start(self):
+        common = ["role-ask", str(self.repo), "问题", "--provider", "codex", "--model", "gpt-x", "--isolate"]
+        cases = (
+            ({"FAKE_CODEX_SANDBOX_LEAK": "cat"}, "副本以外的文件仍然读得到"),
+            ({"FAKE_CODEX_SANDBOX_LEAK": "ls"}, "原目录仍然读得到"),
+            ({"FAKE_CODEX_NO_SANDBOX": "1"}, "跑不了"),
+        )
+        for env, word in cases:
+            self.log.unlink(missing_ok=True)
+            code, r, res = self.run_bin(*common, env=env)
+            self.assertEqual((code, r["status"]), (1, "FAILED"), res.stdout + res.stderr)
+            self.assertIn(word, r["error"])
+            self.assertNotIn("exec", [x["argv"][0] for x in self.calls()], "隔离确认不了就不能把任务交给模型")
+
+    def test_codex_isolated_resume_keeps_the_read_restriction(self):
+        code, _, res = self.run_bin(
+            "role-ask",
+            str(self.repo),
+            "追问",
+            "--provider",
+            "codex",
+            "--model",
+            "gpt-x",
+            "--isolate",
+            "--resume",
+            "th-9",
+        )
+        self.assertEqual(code, 0, res.stdout + res.stderr)
+        argv = self.calls()[-1]["argv"]
+        self.assertEqual(argv[:2], ["exec", "resume"])
+        self.assertIn('default_permissions="mmt_isolated"', argv)
+
+    def test_gemini_isolated_advisor_is_denied_the_original_directory(self):
+        code, _, res = self.run_bin("role-ask", str(self.repo), "问题", "--isolate")
+        self.assertEqual(code, 0, res.stdout + res.stderr)
+        deny = json.loads(opt(self.calls()[0]["argv"], "--settings"))["permissions"]["deny"]
+        origin = str(self.repo.resolve())
+        self.assertIn(f"read_file({origin}/**)", deny, "agy 的读文件工具不限路径，隔离时要点名禁止原目录")
+        self.assertIn("command(*)", deny)
+        bad = self.tmp / "a(b)"
+        bad.mkdir()
+        code, _, res = self.run_bin("role-ask", str(bad), "问题", "--isolate")
+        self.assertEqual(code, 2, "原目录路径写不进规则时不能开工")
+
+    def test_gemini_stream_without_result_is_failed(self):
+        code, r, _ = self.run_bin("role-ask", str(self.repo), "问题", env={"FAKE_AGY_NO_RESULT": "1"})
+        self.assertEqual((code, r["status"]), (1, "FAILED"))
+        self.assertIn("没有给出最终结果", r["error"])
 
 
 class WorkRoleTest(Base):
@@ -351,7 +415,8 @@ class ReviewRoleTest(Base):
     def test_non_codex_reviewers_get_the_diff_in_every_mode(self):
         (self.repo / "new.txt").write_text("brand-new-file\n")
         _, r, _ = self.review("gemini", PASS_JSON)
-        prompt = opt(self.calls()[0]["argv"], "-p")
+        prompt = self.calls()[0]["prompt"]
+        self.assertNotIn("+changed", " ".join(self.calls()[0]["argv"]), "待审的源码不能放进进程参数")
         self.assertIn("+changed", prompt)
         self.assertIn("+brand-new-file", prompt, "未跟踪的新文件也要附上")
         import subprocess
@@ -610,6 +675,152 @@ class ReviewRoleTest(Base):
         argv = self.calls()[0]["argv"]
         self.assertIn('service_tier="priority"', argv)
         self.assertIn('sandbox_mode="read-only"', argv)
+
+    def reviewer_config(self, lines):
+        cfg = Path(self.env["MULTI_MODEL_TEAM_CONFIG"])
+        cfg.write_text(
+            cfg.read_text().replace(
+                '[codex_review]\nmodel = "sol-test"\neffort = "high"', "[codex_review]\n" + lines, 1
+            )
+        )
+        self.assertIn(lines, cfg.read_text())
+
+    def test_findings_must_match_the_schema_exactly(self):
+        full = {
+            "severity": "advisory",
+            "title": "t",
+            "file": "a.txt",
+            "line": None,
+            "how_it_happens": "",
+            "suggestion": "",
+        }
+        thin = {"severity": "advisory", "title": "只有两个字段"}
+        for finding, word in ((thin, "缺少字段"), ({**full, "confidence": 1}, "格式之外的字段")):
+            self.log.unlink(missing_ok=True)
+            code, r, res = self.review("claude", json.dumps({"summary": "s", "findings": [finding]}))
+            self.assertEqual((code, r["status"]), (1, "FAILED"), res.stdout + res.stderr)
+            self.assertIn(word, r["error"])
+        code, r, res = self.review("claude", json.dumps({"summary": "s", "findings": [full]}))
+        self.assertEqual((code, r["status"]), (0, "PASS"), res.stdout + res.stderr)
+
+    def test_pass_from_a_different_actual_model_leaves_no_record(self):
+        # 假 claude 报告实际跑的是 claude-sonnet-5-5
+        self.reviewer_config('provider = "claude"\nmodel = "opus"')
+        self.change()
+        _, r, res = self.run_bin("role-review", str(self.repo), env={"FAKE_REVIEW_JSON": PASS_JSON})
+        self.assertEqual((r["status"], r["pass_record"]), ("PASS", None), res.stdout)
+        self.assertIn("实际使用的是", r["stamp_note"])
+        self.assertTrue(r["model_mismatch"])
+        cfg = Path(self.env["MULTI_MODEL_TEAM_CONFIG"])
+        cfg.write_text(cfg.read_text().replace('model = "opus"', 'model = "sonnet"'))
+        _, r, res = self.run_bin("role-review", str(self.repo), env={"FAKE_REVIEW_JSON": PASS_JSON})
+        self.assertTrue(r["pass_record"], res.stdout)
+
+    def test_fallback_reviewer_only_for_the_gate_reviewer(self):
+        self.reviewer_config(
+            'provider = "claude"\nmodel = "sonnet"\nfallback_model = "sol-backup"\nfallback_effort = "high"'
+        )
+        (self.repo / "logo.png").write_bytes(b"\x89PNG\x00\x01\n")
+        common = ["role-review", str(self.repo)]
+        env = {"FAKE_REVIEW_JSON": PASS_JSON}
+        code, r, _ = self.run_bin(*common, env=env)
+        self.assertEqual((code, r["status"]), (1, "FAILED"), "没要求备用审查者时照旧失败，由人决定换谁")
+        code, r, _ = self.run_bin(*common, "--fallback-codex", "--provider", "claude", "--model", "other", env=env)
+        self.assertEqual((code, r["status"]), (1, "FAILED"), "不是关卡那个审查者，不能走备用这条路")
+        self.assertEqual(self.calls(), [])
+        code, r, res = self.run_bin(*common, "--fallback-codex", env=env)
+        self.assertEqual((code, r["status"], r["provider"], r["model"]), (0, "PASS", "codex", "sol-backup"), res.stdout)
+        argv = self.calls()[-1]["argv"]
+        self.assertEqual((argv[0], opt(argv, "-m")), ("exec", "sol-backup"))
+        self.assertIn("备用审查者", r["fallback_note"])
+        self.assertTrue(r["pass_record"], "关卡认可备用审查者的通过")
+
+    def test_fallback_still_works_when_deep_review_raises_the_effort(self):
+        # 配置没写 effort，改动又触发深审：关卡自己会用 deep_effort，备用这条路不能因此被关掉
+        self.reviewer_config('provider = "claude"\nmodel = "sonnet"\nfallback_model = "sol-backup"')
+        (self.repo / "auth.png").write_bytes(b"\x89PNG\x00\x01\n")
+        code, r, res = self.run_bin(
+            "role-review", str(self.repo), "--fallback-codex", env={"FAKE_REVIEW_JSON": PASS_JSON}
+        )
+        self.assertEqual((code, r["status"], r["provider"], r["deep"]), (0, "PASS", "codex", True), res.stdout)
+        self.assertIn('model_reasoning_effort="xhigh"', self.calls()[-1]["argv"], "备用审查者也按深审档位")
+        self.assertTrue(r["pass_record"])
+
+    def test_oversized_change_also_goes_to_the_fallback_reviewer(self):
+        self.reviewer_config(
+            'provider = "claude"\nmodel = "sonnet"\nfallback_model = "sol-backup"\ninline_diff_limit = 50'
+        )
+        self.change()
+        code, r, res = self.run_bin(
+            "role-review", str(self.repo), "--fallback-codex", env={"FAKE_REVIEW_JSON": PASS_JSON}
+        )
+        self.assertEqual((code, r["status"], r["provider"]), (0, "PASS", "codex"), res.stdout)
+        self.assertIn("git diff", self.calls()[-1]["stdin"], "备用审查者自己用 git 看改动，不附整份 diff")
+
+    def test_stamp_is_rechecked_against_current_config(self):
+        import sys
+
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+        from multi_model_team import codex_review
+
+        who = {"provider": "codex", "model": "sol", "effort": "high", "deep": False, "fallback": False}
+        section = {"provider": "codex", "model": "sol", "effort": "high"}
+        self.assertTrue(codex_review.stamp_valid(section, {"reviewer": who}))
+        self.assertFalse(codex_review.stamp_valid({**section, "effort": "xhigh"}, {"reviewer": who}), "配置调高了")
+        self.assertFalse(codex_review.stamp_valid({**section, "model": "sol-2"}, {"reviewer": who}))
+        self.assertFalse(codex_review.stamp_valid(section, {"tree": "t"}), "老版本的标记没记审查者")
+        backup = {**who, "model": "bk", "fallback": True}
+        gate = {"provider": "claude", "model": "sonnet", "fallback_model": "bk", "fallback_effort": "high"}
+        self.assertTrue(codex_review.stamp_valid(gate, {"reviewer": backup}))
+        self.assertFalse(codex_review.stamp_valid({**gate, "fallback_model": "bk2"}, {"reviewer": backup}))
+        self.assertFalse(codex_review.stamp_valid(section, {"reviewer": backup}), "关卡是 Codex 时没有备用这条路")
+
+    def test_fallback_needs_configuration(self):
+        self.reviewer_config('provider = "gemini"\nmodel = "gem-x-high"')
+        (self.repo / "logo.png").write_bytes(b"\x89PNG\x00\x01\n")
+        code, r, _ = self.run_bin(
+            "role-review", str(self.repo), "--fallback-codex", env={"FAKE_REVIEW_JSON": PASS_JSON}
+        )
+        self.assertEqual((code, r["status"]), (1, "FAILED"))
+        self.assertIn("fallback_model", r["error"])
+
+
+class GateGradeUnitTest(unittest.TestCase):
+    def grade(self, section, provider, model, effort=None):
+        import sys
+
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+        from multi_model_team import codex_review, providers
+
+        return codex_review.gate_grade(section, providers.Choice(provider, model, effort))
+
+    def test_gemini_effort_in_model_name_is_compared_by_effective_value(self):
+        section = {"provider": "gemini", "model": "gemini-4-neon-high"}
+        self.assertFalse(self.grade(section, "gemini", "gemini-4-neon-high", "low"), "实际跑的是 -low")
+        self.assertTrue(self.grade(section, "gemini", "gemini-4-neon-high"))
+        self.assertTrue(self.grade(section, "gemini", "gemini-4-neon-low", "xhigh"), "实际跑的是 -xhigh")
+        self.assertTrue(
+            self.grade({**section, "model": "gemini-4-neon", "effort": "high"}, "gemini", "gemini-4-neon-high")
+        )
+        self.assertFalse(self.grade(section, "gemini", "gemini-4-carbon-high"))
+
+    def test_unset_configured_effort_only_matches_unset(self):
+        section = {"provider": "codex", "model": "sol"}
+        self.assertTrue(self.grade(section, "codex", "sol"))
+        self.assertFalse(self.grade(section, "codex", "sol", "low"), "默认档是多少不知道，不能认定 low 不低于它")
+        self.assertTrue(self.grade({**section, "effort": "high"}, "codex", "sol", "max"))
+        self.assertFalse(self.grade({**section, "effort": "high"}, "codex", "sol"))
+
+    def test_bracket_option_in_claude_model_name_is_not_a_mismatch(self):
+        import sys
+
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+        from multi_model_team import providers as pv
+
+        out = pv.Outcome(True, 0, False, actual_models=["claude-sonnet-5-5"])
+        self.assertIsNone(pv.model_mismatch(pv.Choice("claude", "sonnet[1m]"), out))
+        self.assertIsNone(pv.model_mismatch(pv.Choice("claude", "default"), out))
+        self.assertTrue(pv.model_mismatch(pv.Choice("claude", "opus"), out))
 
 
 class ProviderUnitTest(unittest.TestCase):

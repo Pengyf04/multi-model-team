@@ -39,6 +39,11 @@ effort = "high"
 speed = "fast"
 # 改动涉及下列关键词的文件时自动用深审档位
 deep_effort = "xhigh"
+# 备用审查者（固定是 Codex）：只有把上面的 provider 换成 claude / gemini 时才用得上。
+# 这两类模型不能运行 git，遇到含二进制内容或过大的改动没法审，推送关卡会自动改用它。
+fallback_model = "gpt-6.2-sol"
+fallback_effort = "high"
+fallback_deep_effort = "xhigh"
 max_rounds = 2
 timeout = "30m"
 deep_path_keywords = [

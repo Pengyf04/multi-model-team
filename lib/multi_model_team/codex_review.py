@@ -28,6 +28,11 @@ def build_parser(prog: str = "codex-review") -> argparse.ArgumentParser:
     p.add_argument("--previous", metavar="RESULT_JSON", help="上一轮的 result.json，第二轮起传入")
     p.add_argument("--deep", action="store_true", help="强制深审档位")
     p.add_argument("--expect-head", metavar="SHA", help="当前检出的必须是这个提交，否则不审（推送关卡用）")
+    p.add_argument(
+        "--fallback-codex",
+        action="store_true",
+        help="配置里的审查者看不了这次改动（含二进制内容、过大）时，自动改用配置里的备用 Codex 审查者（推送关卡用）",
+    )
     pv.add_arguments(p)
     p.add_argument("--timeout", help="超时，如 30m（默认取配置）")
     p.add_argument("--run-dir", help="本次调用记录的存放目录（默认建在 runs_root 下）")
@@ -71,10 +76,11 @@ def needs_deep(files: list[str], keywords: list[str]) -> list[str]:
 
 
 # 不能运行命令的审查者（Claude、Gemini）看不了 git diff，改动由本脚本取出来附在要求里。
-# Gemini 的要求走命令行参数，长度受系统限制，所以上限小得多。单位：UTF-8 字节。
+# 上限按各家一次能稳妥看完的量定，单位：UTF-8 字节。
 INLINE_LIMITS = {"claude": 400_000, "gemini": 100_000}
 SEVERITIES = ("blocking", "advisory")
 FINDING_TEXT_FIELDS = ("title", "file", "how_it_happens", "suggestion")
+FINDING_FIELDS = {"severity", "line", *FINDING_TEXT_FIELDS}  # 和 schemas/review.schema.json 一致
 
 
 def inline_diff(repo: Path, args, head: str | None, commit_cmp: tuple | None) -> str:
@@ -227,16 +233,19 @@ def parse_review(text: str) -> dict:
     for i, f in enumerate(data["findings"], 1):
         if not isinstance(f, dict):
             raise ValueError(f"第 {i} 条发现不是对象")
-        if f.get("severity") not in SEVERITIES:
-            raise ValueError(f"第 {i} 条发现的 severity 无法识别：{f.get('severity')!r}")
+        missing, unknown = sorted(FINDING_FIELDS - set(f)), sorted(set(f) - FINDING_FIELDS)
+        if missing:
+            raise ValueError(f"第 {i} 条发现缺少字段：{'、'.join(missing)}")
+        if unknown:
+            raise ValueError(f"第 {i} 条发现出现了格式之外的字段：{'、'.join(unknown)}")
+        if f["severity"] not in SEVERITIES:
+            raise ValueError(f"第 {i} 条发现的 severity 无法识别：{f['severity']!r}")
         for key in FINDING_TEXT_FIELDS:
-            if not isinstance(f.get(key, ""), str):
+            if not isinstance(f[key], str):
                 raise ValueError(f"第 {i} 条发现的 {key} 不是文字")
-        if not str(f.get("title", "")).strip():
+        if not f["title"].strip():
             raise ValueError(f"第 {i} 条发现缺少 title")
-        if f["severity"] == "blocking" and "how_it_happens" not in f:
-            raise ValueError(f"第 {i} 条发现是挡上线问题，却没有 how_it_happens 字段")
-        line = f.get("line")
+        line = f["line"]
         if line is not None and (isinstance(line, bool) or not isinstance(line, int)):
             raise ValueError(f"第 {i} 条发现的 line 不是行号")
     for f in data["findings"]:
@@ -277,15 +286,64 @@ def pick_effort(chosen: str | None, deep_effort: str | None, deep: bool) -> str 
     return chosen if rank.get(chosen or "", -1) >= rank.get(deep_effort, -1) else deep_effort
 
 
-def gate_grade(section: dict, choice: pv.Choice) -> bool:
-    """这次用的模型和档位够不够格顶替推送关卡的审查：必须是配置里那个模型，档位不低于配置。"""
-    if choice.provider != section.get("provider", "codex") or choice.model != section.get("model"):
+def effective(provider: str, model: str | None, effort: str | None) -> tuple[str, str | None]:
+    """实际生效的（型号，档位）。Gemini 的档位写在型号末尾，单给的 effort 会把它换掉，要拆开再比。"""
+    model = model or ""
+    if provider != "gemini":
+        return model, effort
+    full = pv.gemini_model(model, effort)
+    m = pv.GEMINI_EFFORT.search(full)
+    return pv.GEMINI_EFFORT.sub("", full), (m.group(1) if m else None)
+
+
+def gate_grade(section: dict, choice: pv.Choice, deep: bool = False) -> bool:
+    """这次用的模型和档位够不够格顶替推送关卡的审查：必须是配置里那个模型，档位不低于关卡自己会用的档位
+    （deep：这次改动触发深审，关卡会把档位提到 deep_effort）。
+
+    按实际生效的型号和档位比。配置没写档位（用那家的默认档）时，只有同样没指定档位才算数：
+    默认档是多少我们不知道，没法判断别的档位是高是低。"""
+    provider = section.get("provider", "codex")
+    if choice.provider != provider:
         return False
-    want, got = section.get("effort"), choice.effort
-    if not want or want == got:
+    gate_effort = pick_effort(section.get("effort"), section.get("deep_effort", "xhigh"), deep)
+    want_model, want = effective(provider, section.get("model"), gate_effort)
+    got_model, got = effective(provider, choice.model, choice.effort)
+    if got_model != want_model:
+        return False
+    if want == got:
         return True
     rank = {e: i for i, e in enumerate(pv.EFFORTS)}
     return got in rank and want in rank and rank[got] >= rank[want]
+
+
+def fallback_choice(section: dict, deep: bool) -> pv.Choice | None:
+    """配置里的备用审查者：固定是 Codex（它自己用 git 看改动，二进制和大改动都能审）。没配就没有。"""
+    model = section.get("fallback_model")
+    if not model:
+        return None
+    effort = pick_effort(section.get("fallback_effort"), section.get("fallback_deep_effort", "xhigh"), deep)
+    speed = section.get("fallback_speed") or "standard"
+    if speed not in pv.SPEEDS:
+        raise ValueError(f"配置里的 fallback_speed 无法识别：{speed}（可选 {' / '.join(pv.SPEEDS)}）")
+    return pv.Choice("codex", model, effort, speed)
+
+
+def stamp_valid(section: dict, record: dict) -> bool:
+    """一条"已审"标记按当前配置还算不算数：留标记之后配置可能被调高，旧标记不能顶替新要求。"""
+    who = record.get("reviewer")
+    if not isinstance(who, dict) or not who.get("provider") or not who.get("model"):
+        return False  # 老版本留下的标记没有记审查者，没法判断，重新审
+    if who["provider"] not in pv.PROVIDERS:
+        return False
+    choice, deep = pv.Choice(who["provider"], who["model"], who.get("effort")), bool(who.get("deep"))
+    if not who.get("fallback"):
+        return gate_grade(section, choice, deep)
+    try:
+        backup = fallback_choice(section, deep)
+    except ValueError:
+        return False
+    inline_gate = section.get("provider", "codex") in INLINE_LIMITS
+    return bool(backup) and inline_gate and (backup.model, backup.effort) == (choice.model, choice.effort)
 
 
 def main(argv: list[str] | None = None, prog: str = "codex-review") -> int:
@@ -353,16 +411,18 @@ def main(argv: list[str] | None = None, prog: str = "codex-review") -> int:
     # 深审档位是给配置里那一类模型定的；临时换了别的类别就不硬套（别的类别未必有这个档位）
     if choice.provider == section.get("provider", "codex"):
         choice.effort = pick_effort(choice.effort, section.get("deep_effort", "xhigh"), deep)
-    model, effort = choice.model, choice.effort
     who = pv.LABELS[choice.provider]
     inline = choice.provider in INLINE_LIMITS
+    # 备用审查者只给关卡那个固定审查者用：别的模型看不了，不能借这条路留下"已审"标记
+    may_fall_back = args.fallback_codex and gate_grade(section, choice, deep)
+    fallback_note = None
 
     def fail(message: str) -> int:
         result = {
             **base,
             "status": "FAILED",
             "provider": choice.provider,
-            "model": model,
+            "model": choice.model,
             "files": files,
             "findings": [],
             "error": message,
@@ -378,26 +438,36 @@ def main(argv: list[str] | None = None, prog: str = "codex-review") -> int:
             diff = inline_diff(repo, args, head, commit_cmp)
         except (RuntimeError, subprocess.CalledProcessError, ValueError, TypeError) as e:
             return fail(f"取不到要审的改动内容：{e}")
+        problem, advice = None, "请改用 Codex 审查"
         if "\x00" in diff:
-            return fail(
-                f"改动里有含 NUL 字节的文件（二进制，或 UTF-16 这类编码），没法以文本附给 {who} 看；"
-                "请改用 Codex 审查，或把这些文件从本次改动里拆出去"
-            )
-        if not diff.strip():
-            return fail(
-                f"有 {len(files)} 个文件要审，但取到的改动内容是空的；"
-                f"{who} 不能运行 git 命令，没法审，请改用 Codex 审查"
-            )
-        scope = inline_scope(args, files, diff, head, commit_cmp)
-    else:
-        scope = scope_text(args, files, head, commit_cmp)
-    prompt = build_prompt(previous, scope, head, tree_before, inline)
+            problem = f"改动里有含 NUL 字节的文件（二进制，或 UTF-16 这类编码），没法以文本附给 {who} 看"
+            advice = "请改用 Codex 审查，或把这些文件从本次改动里拆出去"
+        elif not diff.strip():
+            problem = f"有 {len(files)} 个文件要审，但取到的改动内容是空的，{who} 不能运行 git 命令，没法审"
+        else:
+            prompt = build_prompt(previous, inline_scope(args, files, diff, head, commit_cmp), head, tree_before, True)
+            size = len(prompt.encode("utf-8"))  # 按整份要求算
+            if size > limit:
+                problem = (
+                    f"改动连同审查要求共 {size} 字节，超过 {who} 一次能看的上限 {limit} 字节，"
+                    f"{who} 不能运行 git 命令，只能看附在要求里的改动"
+                )
+                advice = "请改用 Codex 审查，或把改动拆小"
+        if problem:
+            try:
+                backup = fallback_choice(section, deep) if may_fall_back else None
+            except ValueError as e:
+                return fail(f"{problem}；{e}")
+            if not backup:
+                if may_fall_back:
+                    advice = "请在配置的 [codex_review] 里用 fallback_model 指定一个备用的 Codex 审查模型"
+                return fail(f"{problem}；{advice}")
+            fallback_note = f"{problem}，已改用配置里的备用审查者 {backup.describe()}"
+            choice, who, inline = backup, pv.LABELS["codex"], False
+    if not inline:
+        prompt = build_prompt(previous, scope_text(args, files, head, commit_cmp), head, tree_before, False)
+    model, effort = choice.model, choice.effort
     (run_dir / "prompt.md").write_text(prompt, encoding="utf-8")
-    if inline and len(prompt.encode("utf-8")) > limit:  # 按整份要求算：Gemini 的要求走命令行参数，系统有长度上限
-        return fail(
-            f"改动连同审查要求共 {len(prompt.encode('utf-8'))} 字节，超过 {who} 一次能看的上限 {limit} 字节。"
-            f"{who} 不能运行 git 命令，只能看附在要求里的改动；请改用 Codex 审查，或把改动拆小"
-        )
 
     schema = c.ROOT / "schemas" / "review.schema.json"
     try:
@@ -435,13 +505,27 @@ def main(argv: list[str] | None = None, prog: str = "codex-review") -> int:
     comparable = not previous or bool(previous.get("reviewed_tree"))
     if status == "PASS" and tree_before and reviewed_base and not comparable:
         stamp_note = "上一轮没有记录代码快照，本轮可能没覆盖全部改动，未留下已审标记"
-    elif status == "PASS" and tree_before and reviewed_base and not gate_grade(section, choice):
+    elif status == "PASS" and tree_before and reviewed_base and mismatch:
+        # 通过的结论来自另一个模型，不能顶替推送关卡的审查；关卡自己遇到这种情况也不放行（见 review_gate）
+        stamp_note = f"{mismatch}，未留下已审标记"
+    elif (
+        status == "PASS" and tree_before and reviewed_base and not (fallback_note or gate_grade(section, choice, deep))
+    ):
         # 推送关卡用的是配置里固定的模型；这次换了别的模型或更低的档位，它的通过不能顶替关卡自己的审查
         stamp_note = "本次审查用的不是推送关卡的固定模型和档位，未留下已审标记，推送时关卡会用固定模型再审一次"
     elif status == "PASS" and tree_before and reviewed_base:
         tree_after, _ = reviewed_state(repo, args, head)
         if tree_after == tree_before and c.git_head(repo) == head:
-            pass_record = str(gate_state.record_pass(repo, tree_before, reviewed_base, str(run_dir / "result.json")))
+            reviewer = {
+                "provider": choice.provider,
+                "model": model,
+                "effort": effort,
+                "deep": deep,
+                "fallback": bool(fallback_note),
+            }
+            pass_record = str(
+                gate_state.record_pass(repo, tree_before, reviewed_base, str(run_dir / "result.json"), reviewer)
+            )
         else:
             stamp_note = "审查期间代码有变化，未留下已审标记，推送时会重新审查"
 
@@ -468,6 +552,8 @@ def main(argv: list[str] | None = None, prog: str = "codex-review") -> int:
         "reviewed_base": reviewed_base,
         "pass_record": pass_record,
         "stamp_note": stamp_note,
+        "fallback_note": fallback_note,
+        "model_mismatch": mismatch,
         "stderr_tail": stderr_tail if status in ("FAILED", "TIMEOUT") else "",
     }
     c.write_json(run_dir / "result.json", result)
@@ -484,9 +570,10 @@ def main(argv: list[str] | None = None, prog: str = "codex-review") -> int:
         lines.append(f"- 触发深审的文件：{', '.join(deep_hits[:5])}")
     if error:
         lines.append(f"- ⚠️ {error}")
-    if stamp_note:
-        lines.append(f"- ⚠️ {stamp_note}")
-    for warning in (mismatch, pv.denied_warning(out)):
+    for note in (fallback_note, stamp_note):
+        if note:
+            lines.append(f"- ⚠️ {note}")
+    for warning in (None if stamp_note and mismatch and mismatch in stamp_note else mismatch, pv.denied_warning(out)):
         if warning:
             lines.append(f"- ⚠️ {warning}")
     if body:
