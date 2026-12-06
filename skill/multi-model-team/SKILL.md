@@ -28,7 +28,7 @@ disable-model-invocation: true
 ## 工具（已装在 ~/.local/bin）
 
 - `team-models [--json]`：实时列出三类模型当前各排前 6 的型号，以及每个型号能选的档位（effort）和速度档
-- `team-config defaults|save|show|probe`：保存、读取本次组队；`save --reuse-last` 以上次的选择为底；`probe` 用选定的模型各发一句话确认调得通
+- `team-config defaults|save|show|probe`：保存、读取本次组队；`save --reuse-last --expect-last <指纹>` 以上次的选择为底，`save --base-file <team.json>` 以本次任务的组队为底只换某个角色；`probe` 用选定的模型各发一句话确认调得通
 - `role-ask [--role plan|copywriting|ask] [--isolate] [--resume 会话ID] [--run-dir 目录] <模型参数> <项目目录> -`
 - `codex-worktree create|list|remove <仓库> <名字>`：写代码角色的独立工作台，分支 `codex/<名字>`
 - `role-work [--resume 会话ID] [--run-dir 目录] <模型参数> <工作台> -`
@@ -182,7 +182,7 @@ team-config probe --file $RUN/team.json
    - `0`：通过。建议项记进汇报，不挡上线。
    - `5`：有挡上线问题。你来修（不派给写代码角色），然后第二轮：`role-review --round 2 --previous $RUN/review-1/result.json --run-dir $RUN/review-2 --team-file $RUN/team.json <仓库>`
    - `4`：两轮仍未通过，停下交用户决定放行还是继续修。
-   - `1` / `124`：审查本身失败或超时，看错误输出后重试一次，仍失败就报告用户。错误里写"超过……一次能看的上限""含 NUL 字节""改动内容是空的"时不要重试：这个模型看不了这份改动。告诉用户原因，请他同意把审查角色改成 Codex（同意后运行 `team-config save --reuse-last --review <Codex 的选择> --run-dir $RUN` 再审），或者把改动拆成几段分别提交、分别审。
+   - `1` / `124`：审查本身失败或超时，看错误输出后重试一次，仍失败就报告用户。错误里写"超过……一次能看的上限""含 NUL 字节""改动内容是空的"时不要重试：这个模型看不了这份改动。告诉用户原因，请他同意把审查角色改成 Codex（同意后运行 `team-config save --base-file $RUN/team.json --review <Codex 的选择> --run-dir $RUN` 再审：以本次任务自己的 `team.json` 为底只换审查角色，不要用 `--reuse-last`，共用的「上次的选择」可能已被别的任务改过），或者把改动拆成几段分别提交、分别审。
 
 ### 🔴 卡点 B：交付确认
 先把 `$RUN/state.md` 更新到最终状态（测试数、审查结论、未提交的文件），再向用户汇报（中文、简短、先说结果）：

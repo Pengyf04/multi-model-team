@@ -230,7 +230,8 @@ def review(repo: Path, branch: str, base: str | None, local_sha: str) -> int:
             deep_now = bool(codex_review.needs_deep(files, section.get("deep_path_keywords", [])))
             if not codex_review.stamp_valid(section, rec, deep_now):
                 rec = None
-        except (c.UsageError, subprocess.CalledProcessError):
+        except (c.UsageError, RuntimeError, subprocess.CalledProcessError):
+            # 列不出这次推送的改动等情况：不认这条标记，交给下面的正常审查去报告原因
             rec = None
     if rec:
         print(f"[3/3] Codex 审查：这份代码 {rec['time']} 已审查通过，不重复审")

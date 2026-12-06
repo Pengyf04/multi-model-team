@@ -415,6 +415,11 @@ def main_config(argv: list[str] | None = None) -> int:
         metavar="指纹",
         help="和 --reuse-last 一起用（必填）：给用户看过的那份「上次的选择」的指纹（team-config show 会给出）",
     )
+    sp.add_argument(
+        "--base-file",
+        metavar="team.json",
+        help="以这份已保存的组队为底，只改这次写明的角色（任务中途换某个角色的模型时，用本次任务自己的 team.json）",
+    )
     sp.add_argument("--run-dir", help="另存一份 team.json 到这个任务记录目录")
     add_file(sp)
     add_file(sub.add_parser("show", help="显示保存的选择"))
@@ -434,21 +439,27 @@ def main_config(argv: list[str] | None = None) -> int:
             c.emit(render_team(team, "配置里的默认组队"), team, args.json)
             return c.EXIT_OK
         if args.cmd == "save":
-            last = load_team(state_file(cfg))["roles"] if args.reuse_last else {}
+            if args.reuse_last and args.base_file:
+                raise c.UsageError("--reuse-last 和 --base-file 只能用一个")
             if args.reuse_last and not args.expect_last:
                 raise c.UsageError(
                     "--reuse-last 要同时给 --expect-last <指纹>（先运行 team-config show，把那份给用户确认）"
                 )
-            if args.reuse_last and args.expect_last != fingerprint(last):
-                # 「上次的选择」是所有任务共用的：用户确认期间别的任务可能保存了新阵容
-                raise c.UsageError(
-                    "「上次的选择」在确认之后变了（可能是另一个任务刚保存了新的组队），没有保存。"
-                    "请重新运行 team-config show，把现在这份给用户看过、确认后再保存"
-                )
+            kept = None  # 没写明的角色沿用哪一份；None 表示用配置里的默认
+            if args.base_file:  # 本次任务自己的文件，不是共用的那份，不需要指纹
+                kept = load_team(Path(args.base_file).expanduser())["roles"]
+            elif args.reuse_last:
+                kept = load_team(state_file(cfg))["roles"]
+                if args.expect_last != fingerprint(kept):
+                    # 「上次的选择」是所有任务共用的：用户确认期间别的任务可能保存了新阵容
+                    raise c.UsageError(
+                        "「上次的选择」在确认之后变了（可能是另一个任务刚保存了新的组队），没有保存。"
+                        "请重新运行 team-config show，把现在这份给用户看过、确认后再保存"
+                    )
             roles = {}
             for r in ROLES:
                 spec = getattr(args, r)
-                roles[r] = last[r] if args.reuse_last and spec is None else parse_spec(cfg, r, spec or "default")
+                roles[r] = kept[r] if kept is not None and spec is None else parse_spec(cfg, r, spec or "default")
             team = {"saved_at": _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "roles": roles}
             targets = [path]
             if args.run_dir:

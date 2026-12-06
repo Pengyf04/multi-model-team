@@ -305,6 +305,12 @@ def effective(provider: str, model: str | None, effort: str | None) -> tuple[str
     return pv.GEMINI_EFFORT.sub("", full), (m.group(1) if m else None)
 
 
+def run_effort(provider: str, model: str | None, effort: str | None, deep_effort: str | None, deep: bool):
+    """一次审查实际会用的档位：先看型号和档位参数合起来实际生效的是哪档（Gemini 的档位可能只写在型号末尾），
+    深审时再提到不低于 deep_effort。执行审查、判断够不够格顶替关卡，都用这一个算法，免得两边算出不同的档位。"""
+    return pick_effort(effective(provider, model, effort)[1], deep_effort, deep)
+
+
 def gate_grade(section: dict, choice: pv.Choice, deep: bool = False) -> bool:
     """这次用的模型和档位够不够格顶替推送关卡的审查：必须是配置里那个模型，档位不低于关卡自己会用的档位
     （deep：这次改动触发深审，关卡会把档位提到 deep_effort）。
@@ -314,7 +320,9 @@ def gate_grade(section: dict, choice: pv.Choice, deep: bool = False) -> bool:
     provider = section.get("provider", "codex")
     if choice.provider != provider:
         return False
-    gate_effort = pick_effort(section.get("effort"), section.get("deep_effort", "xhigh"), deep)
+    gate_effort = run_effort(
+        provider, section.get("model"), section.get("effort"), section.get("deep_effort", "xhigh"), deep
+    )
     want_model, want = effective(provider, section.get("model"), gate_effort)
     got_model, got = effective(provider, choice.model, choice.effort)
     if got_model != want_model:
@@ -419,9 +427,9 @@ def main(argv: list[str] | None = None, prog: str = "codex-review") -> int:
     deep = args.deep or bool(deep_hits)
     # 深审档位是给配置里那一类模型定的；临时换了别的类别就不硬套（别的类别未必有这个档位）
     if choice.provider == section.get("provider", "codex"):
-        # 按实际生效的档位比：Gemini 的档位可能只写在型号末尾，不拆出来会把更高的档位换成 deep_effort
-        current = effective(choice.provider, choice.model, choice.effort)[1]
-        choice.effort = pick_effort(current, section.get("deep_effort", "xhigh"), deep)
+        choice.effort = run_effort(
+            choice.provider, choice.model, choice.effort, section.get("deep_effort", "xhigh"), deep
+        )
     who = pv.LABELS[choice.provider]
     inline = choice.provider in INLINE_LIMITS
     # 备用审查者只给关卡那个固定审查者用：别的模型看不了，不能借这条路留下"已审"标记

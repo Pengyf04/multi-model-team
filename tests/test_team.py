@@ -10,6 +10,8 @@ from test_wrappers import ROOT, Base
 sys.path.insert(0, str(ROOT / "lib"))
 from multi_model_team import team  # noqa: E402
 
+PASS_JSON = json.dumps({"summary": "没问题", "findings": []})
+
 
 class TeamModelsTest(Base):
     def test_lists_top_models_per_provider(self):
@@ -192,6 +194,27 @@ class TeamConfigTest(Base):
         self.assertEqual(res.returncode, 2, res.stdout)
         self.assertIn("变了", res.stdout)
         self.assertFalse((self.tmp / "t3" / "team.json").exists(), "没确认过的阵容不能落到本次任务里")
+
+    def test_base_file_switches_one_role_of_this_task_without_the_shared_record(self):
+        # 推送审查挡回：审查者看不了这份改动、换成 Codex 时，以本次任务的 team.json 为底，不读共用的那份
+        mine = ["--ask", "gemini:gemini-4-neon:high", "--work", "none", "--review", "claude:sonnet:high"]
+        self.config("save", *mine, "--run-dir", str(self.tmp / "t4"))
+        self.config("save", "--ask", "claude:sonnet:high", "--work", "codex:gpt-1", "--review", "none")  # 另一个任务
+        file = self.tmp / "t4" / "team.json"
+        res = self.config(
+            "save", "--base-file", str(file), "--review", "codex:gpt-1:high", "--run-dir", str(file.parent)
+        )
+        self.assertEqual(res.returncode, 0, res.stdout)
+        roles = json.loads(file.read_text())["roles"]
+        self.assertEqual(
+            (roles["ask"]["provider"], roles["work"], roles["review"]["provider"]), ("gemini", None, "codex")
+        )
+        code, r, out = self.run_bin(
+            "role-review", str(self.repo), "--all", "--team-file", str(file), env={"FAKE_REVIEW_JSON": PASS_JSON}
+        )
+        self.assertEqual((code, r["provider"], r["model"]), (0, "codex", "gpt-1"), out.stdout + out.stderr)
+        bad = self.config("save", "--base-file", str(file), "--reuse-last")
+        self.assertEqual(bad.returncode, 2)
 
     def test_args_keep_an_effort_that_only_lives_in_the_gemini_model_name(self):
         choice = {"provider": "gemini", "model": "gemini-4-neon-low", "effort": None}

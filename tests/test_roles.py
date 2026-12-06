@@ -825,6 +825,19 @@ class GateGradeUnitTest(unittest.TestCase):
 
         return codex_review.gate_grade(section, providers.Choice(provider, model, effort))
 
+    def test_gemini_gate_effort_in_model_name_is_not_lowered_by_deep_effort(self):
+        # 推送审查挡回：关卡型号末尾是 xhigh、deep_effort 是 high 时，关卡深审实际跑 xhigh，high 的通过不能顶替
+        section = {"provider": "gemini", "model": "gem-x-xhigh", "deep_effort": "high"}
+        for deep in (False, True):
+            self.assertFalse(self.grade_deep(section, "gem-x-high", deep), deep)
+            self.assertFalse(self.grade_deep(section, "gem-x", deep, effort="high"), deep)
+            self.assertTrue(self.grade_deep(section, "gem-x-xhigh", deep), deep)
+
+    def grade_deep(self, section, model, deep, effort=None):
+        from multi_model_team import codex_review, providers
+
+        return codex_review.gate_grade(section, providers.Choice("gemini", model, effort), deep)
+
     def test_gemini_effort_in_model_name_is_compared_by_effective_value(self):
         section = {"provider": "gemini", "model": "gemini-4-neon-high"}
         self.assertFalse(self.grade(section, "gemini", "gemini-4-neon-high", "low"), "实际跑的是 -low")
