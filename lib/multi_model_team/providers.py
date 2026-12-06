@@ -441,6 +441,14 @@ def run(
     exe = executable(cfg, choice.provider)
     if choice.provider == "codex":
         isolated = isolated_from is not None
+        if isolated and resume:
+            # 续接会恢复旧会话的工作目录和工作区根，读取白名单就不再只指向这个副本，而自检只测了新副本
+            return Outcome(
+                ok=False,
+                returncode=None,
+                timed_out=False,
+                errors=["Codex 在隔离副本里不能续接会话（续接会恢复旧会话的工作目录，隔离保证不了），没有开工"],
+            )
         if isolated:
             problem = codex_isolation_error(exe, cwd, c.child_env(), isolated_from)
             if problem:

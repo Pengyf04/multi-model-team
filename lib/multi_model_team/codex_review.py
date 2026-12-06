@@ -328,6 +328,11 @@ def fallback_choice(section: dict, deep: bool) -> pv.Choice | None:
     return pv.Choice("codex", model, effort, speed)
 
 
+def deep_keywords(section: dict) -> list[str]:
+    """配置里的深审关键词，整理成可比较的样子（记进"已审"标记，复用前和当前配置比）。"""
+    return sorted({str(k).lower() for k in section.get("deep_path_keywords", [])})
+
+
 def stamp_valid(section: dict, record: dict) -> bool:
     """一条"已审"标记按当前配置还算不算数：留标记之后配置可能被调高，旧标记不能顶替新要求。"""
     who = record.get("reviewer")
@@ -335,15 +340,15 @@ def stamp_valid(section: dict, record: dict) -> bool:
         return False  # 老版本留下的标记没有记审查者，没法判断，重新审
     if who["provider"] not in pv.PROVIDERS:
         return False
-    choice, deep = pv.Choice(who["provider"], who["model"], who.get("effort")), bool(who.get("deep"))
-    if not who.get("fallback"):
-        return gate_grade(section, choice, deep)
-    try:
-        backup = fallback_choice(section, deep)
-    except ValueError:
+    if who.get("fallback"):
+        # 备用审查者只在"这次的改动固定审查者看不了"时才算数，这要看具体的推送范围；
+        # 标记不记范围，所以不复用（现在也不再留这种标记，这里只挡老版本留下的）
         return False
-    inline_gate = section.get("provider", "codex") in INLINE_LIMITS
-    return bool(backup) and inline_gate and (backup.model, backup.effort) == (choice.model, choice.effort)
+    choice, deep = pv.Choice(who["provider"], who["model"], who.get("effort")), bool(who.get("deep"))
+    if not deep and who.get("deep_keywords") != deep_keywords(section):
+        # 当时按普通档位审的；深审关键词后来变了，同样的文件现在可能要深审，没法确认就重新审
+        return False
+    return gate_grade(section, choice, deep)
 
 
 def main(argv: list[str] | None = None, prog: str = "codex-review") -> int:
@@ -508,9 +513,10 @@ def main(argv: list[str] | None = None, prog: str = "codex-review") -> int:
     elif status == "PASS" and tree_before and reviewed_base and mismatch:
         # 通过的结论来自另一个模型，不能顶替推送关卡的审查；关卡自己遇到这种情况也不放行（见 review_gate）
         stamp_note = f"{mismatch}，未留下已审标记"
-    elif (
-        status == "PASS" and tree_before and reviewed_base and not (fallback_note or gate_grade(section, choice, deep))
-    ):
+    elif status == "PASS" and tree_before and reviewed_base and fallback_note:
+        # 备用审查者算不算数取决于这次的改动范围（固定审查者看不看得了）；换个范围推送同一份代码时要重新判断
+        stamp_note = "本次由备用审查者审查，未留下已审标记，下次推送时关卡会按当时的改动重新判断由谁审"
+    elif status == "PASS" and tree_before and reviewed_base and not gate_grade(section, choice, deep):
         # 推送关卡用的是配置里固定的模型；这次换了别的模型或更低的档位，它的通过不能顶替关卡自己的审查
         stamp_note = "本次审查用的不是推送关卡的固定模型和档位，未留下已审标记，推送时关卡会用固定模型再审一次"
     elif status == "PASS" and tree_before and reviewed_base:
@@ -521,7 +527,8 @@ def main(argv: list[str] | None = None, prog: str = "codex-review") -> int:
                 "model": model,
                 "effort": effort,
                 "deep": deep,
-                "fallback": bool(fallback_note),
+                "deep_keywords": deep_keywords(section),
+                "fallback": False,
             }
             pass_record = str(
                 gate_state.record_pass(repo, tree_before, reviewed_base, str(run_dir / "result.json"), reviewer)

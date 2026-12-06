@@ -183,7 +183,7 @@ class AskRoleTest(Base):
             self.assertIn(word, r["error"])
             self.assertNotIn("exec", [x["argv"][0] for x in self.calls()], "隔离确认不了就不能把任务交给模型")
 
-    def test_codex_isolated_resume_keeps_the_read_restriction(self):
+    def test_codex_isolated_resume_is_refused(self):
         code, _, res = self.run_bin(
             "role-ask",
             str(self.repo),
@@ -196,10 +196,9 @@ class AskRoleTest(Base):
             "--resume",
             "th-9",
         )
-        self.assertEqual(code, 0, res.stdout + res.stderr)
-        argv = self.calls()[-1]["argv"]
-        self.assertEqual(argv[:2], ["exec", "resume"])
-        self.assertIn('default_permissions="mmt_isolated"', argv)
+        self.assertEqual(code, 2, res.stdout + res.stderr)
+        self.assertIn("--resume", res.stdout)
+        self.assertEqual(self.calls(), [], "续接会恢复旧会话的工作目录，隔离保证不了，不能开工")
 
     def test_gemini_isolated_advisor_is_denied_the_original_directory(self):
         code, _, res = self.run_bin("role-ask", str(self.repo), "问题", "--isolate")
@@ -733,7 +732,8 @@ class ReviewRoleTest(Base):
         argv = self.calls()[-1]["argv"]
         self.assertEqual((argv[0], opt(argv, "-m")), ("exec", "sol-backup"))
         self.assertIn("备用审查者", r["fallback_note"])
-        self.assertTrue(r["pass_record"], "关卡认可备用审查者的通过")
+        self.assertIsNone(r["pass_record"], "备用审查者的通过只对这次的改动范围算数，不留可复用的标记")
+        self.assertIn("备用审查者", r["stamp_note"])
 
     def test_fallback_still_works_when_deep_review_raises_the_effort(self):
         # 配置没写 effort，改动又触发深审：关卡自己会用 deep_effort，备用这条路不能因此被关掉
@@ -744,7 +744,6 @@ class ReviewRoleTest(Base):
         )
         self.assertEqual((code, r["status"], r["provider"], r["deep"]), (0, "PASS", "codex", True), res.stdout)
         self.assertIn('model_reasoning_effort="xhigh"', self.calls()[-1]["argv"], "备用审查者也按深审档位")
-        self.assertTrue(r["pass_record"])
 
     def test_oversized_change_also_goes_to_the_fallback_reviewer(self):
         self.reviewer_config(
@@ -764,6 +763,7 @@ class ReviewRoleTest(Base):
         from multi_model_team import codex_review
 
         who = {"provider": "codex", "model": "sol", "effort": "high", "deep": False, "fallback": False}
+        who["deep_keywords"] = []
         section = {"provider": "codex", "model": "sol", "effort": "high"}
         self.assertTrue(codex_review.stamp_valid(section, {"reviewer": who}))
         self.assertFalse(codex_review.stamp_valid({**section, "effort": "xhigh"}, {"reviewer": who}), "配置调高了")
@@ -771,9 +771,16 @@ class ReviewRoleTest(Base):
         self.assertFalse(codex_review.stamp_valid(section, {"tree": "t"}), "老版本的标记没记审查者")
         backup = {**who, "model": "bk", "fallback": True}
         gate = {"provider": "claude", "model": "sonnet", "fallback_model": "bk", "fallback_effort": "high"}
-        self.assertTrue(codex_review.stamp_valid(gate, {"reviewer": backup}))
-        self.assertFalse(codex_review.stamp_valid({**gate, "fallback_model": "bk2"}, {"reviewer": backup}))
-        self.assertFalse(codex_review.stamp_valid(section, {"reviewer": backup}), "关卡是 Codex 时没有备用这条路")
+        self.assertFalse(codex_review.stamp_valid(gate, {"reviewer": backup}), "备用审查者的记录不跨范围复用")
+        self.assertFalse(codex_review.stamp_valid(section, {"reviewer": backup}))
+        # 深审关键词后来变了：按普通档位审过的记录不能顶替，已经按深审档位审的不受影响
+        keyed = {**section, "deep_path_keywords": ["Billing"]}
+        self.assertFalse(codex_review.stamp_valid(keyed, {"reviewer": who}), "新增了深审关键词")
+        self.assertTrue(codex_review.stamp_valid(keyed, {"reviewer": {**who, "deep_keywords": ["billing"]}}))
+        old = {k: v for k, v in who.items() if k != "deep_keywords"}
+        self.assertFalse(codex_review.stamp_valid(section, {"reviewer": old}), "老标记没记关键词")
+        deep = {**old, "effort": "xhigh", "deep": True}
+        self.assertTrue(codex_review.stamp_valid(keyed, {"reviewer": deep}), "深审过的记录不看关键词")
 
     def test_fallback_needs_configuration(self):
         self.reviewer_config('provider = "gemini"\nmodel = "gem-x-high"')

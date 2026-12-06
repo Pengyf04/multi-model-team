@@ -120,6 +120,9 @@ def main(argv: list[str] | None = None, prog: str = "agy-ask") -> int:
         target = Path(args.dir).expanduser().resolve()
         if not target.is_dir():
             raise c.UsageError(f"目录不存在：{target}")
+        if args.isolate and args.resume and choice.provider == "codex":
+            # 续接会恢复旧会话的工作目录，读取限制就不再只指向这次的副本
+            raise c.UsageError("Codex 不能同时用 --isolate 和 --resume：请去掉 --resume 重新提问，或换一类模型当顾问")
         if args.isolate and choice.provider == "gemini":
             pv.rule_path(target)  # 隔离时要写一条"禁止读原目录"的规则，路径写不进规则就不开工
         task = c.read_task(args.task)

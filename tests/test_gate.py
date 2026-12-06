@@ -431,6 +431,52 @@ class GateReviewerTest(GateBase):
         self.assertEqual(code, 0, out)
         self.assertEqual(len(self.review_calls()), before + 1, "旧标记是按较低档位留的，关卡要重新审")
 
+    def manual_review(self, *args):
+        res = subprocess.run(
+            [str(BIN / "codex-review"), str(self.repo), *args, "--json"],
+            env={**self.env, "FAKE_REVIEW_JSON": PASS_JSON},
+            capture_output=True,
+            text=True,
+        )
+        return json.loads(res.stdout)
+
+    def test_fallback_pass_is_not_reused_for_a_push_the_gate_reviewer_can_read(self):
+        # 第 2 轮挡回：全量审查因为仓库里有图片走了备用审查者，它的通过不能让之后的增量推送跳过固定审查者
+        self.reviewer('provider = "claude"\nmodel = "sonnet"\nfallback_model = "sol-backup"\nfallback_effort = "high"')
+        (self.repo / "logo.png").write_bytes(b"\x89PNG\x00\x01\n")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "logo")
+        code, out = self.push()
+        self.assertEqual(code, 0, out)
+        self.commit("b.txt", "text only\n")
+        r = self.manual_review("--all", "--fallback-codex")
+        self.assertEqual((r["status"], r["provider"]), ("PASS", "codex"), r)
+        self.assertIsNone(r["pass_record"])
+        before = len(self.review_calls())
+        code, out = self.push()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("不重复审", out)
+        self.assertNotIn("备用审查者", out, "这次只有文本改动，固定审查者自己能审")
+        self.assertEqual(len(self.review_calls()), before, "不该再找 Codex")
+
+    def test_old_stamp_is_not_reused_after_a_deep_keyword_is_added(self):
+        code, out = self.push()
+        self.assertEqual(code, 0, out)
+        self.commit("billing.txt", "more\n")
+        self.assertTrue(self.manual_review("--base", "origin/main")["pass_record"])
+        cfg = Path(self.env["MULTI_MODEL_TEAM_CONFIG"])
+        text = cfg.read_text()
+        self.assertIn('deep_path_keywords = ["auth", "pay"]', text)
+        cfg.write_text(
+            text.replace('deep_path_keywords = ["auth", "pay"]', 'deep_path_keywords = ["auth", "pay", "billing"]')
+        )
+        before = len(self.review_calls())
+        code, out = self.push()
+        self.assertEqual(code, 0, out)
+        calls = self.review_calls()
+        self.assertEqual(len(calls), before + 1, "标记是按普通档位留的，新关键词要求深审，关卡要重新审")
+        self.assertIn('model_reasoning_effort="xhigh"', calls[-1]["argv"])
+
 
 if __name__ == "__main__":
     unittest.main()
