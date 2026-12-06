@@ -56,7 +56,7 @@ def changed_files(repo: Path, args, head: str | None = None) -> list[str]:
     """head：本轮固定下来的 HEAD 提交，审查和登记"已审"都以这同一个快照为准。"""
     head = head or "HEAD"
     if args.base:
-        out = c.git(repo, "diff", "--name-only", f"{args.base}...{head}")
+        return push_files(repo, args.base, head)
     elif args.commit:
         parent, sha = commit_range(repo, args.commit)
         if parent:
@@ -64,9 +64,18 @@ def changed_files(repo: Path, args, head: str | None = None) -> list[str]:
         else:
             out = c.git(repo, "diff-tree", "--no-commit-id", "--name-only", "-r", "--root", sha)
     elif args.all:
-        out = c.git(repo, "ls-tree", "-r", "--name-only", head)
+        return push_files(repo, None, head)
     else:
         out = "\n".join(line[3:].split(" -> ")[-1] for line in c.git_status_entries(repo))
+    return [x for x in out.splitlines() if x.strip()]
+
+
+def push_files(repo: Path, base: str | None, head: str) -> list[str]:
+    """一次推送涉及的文件（含被删掉的）；没有基准时是目标提交里的全部文件。和关卡调用审查时的范围同口径。"""
+    if base:
+        out = c.git(repo, "diff", "--name-only", f"{base}...{head}")
+    else:
+        out = c.git(repo, "ls-tree", "-r", "--name-only", head)
     return [x for x in out.splitlines() if x.strip()]
 
 
@@ -89,9 +98,9 @@ def inline_diff(repo: Path, args, head: str | None, commit_cmp: tuple | None) ->
         spec = [f"{args.base}...{head or 'HEAD'}"]
     elif args.commit:
         parent, sha = commit_cmp or (None, args.commit)
-        spec = [parent or c.EMPTY_TREE, sha]
+        spec = [parent or c.empty_tree(repo), sha]
     elif args.all:
-        spec = [c.EMPTY_TREE, head or "HEAD"]
+        spec = [c.empty_tree(repo), head or "HEAD"]
     else:
         return c.git_diff_all(repo, c.git_head(repo), binary=False).decode("utf-8", errors="replace")
     # --text：被 .gitattributes 标成二进制、或含 NUL 字节的文件也要把内容列出来，
@@ -328,13 +337,11 @@ def fallback_choice(section: dict, deep: bool) -> pv.Choice | None:
     return pv.Choice("codex", model, effort, speed)
 
 
-def deep_keywords(section: dict) -> list[str]:
-    """配置里的深审关键词，整理成可比较的样子（记进"已审"标记，复用前和当前配置比）。"""
-    return sorted({str(k).lower() for k in section.get("deep_path_keywords", [])})
+def stamp_valid(section: dict, record: dict, deep_now: bool) -> bool:
+    """一条"已审"标记按当前配置、对这次推送还算不算数。
 
-
-def stamp_valid(section: dict, record: dict) -> bool:
-    """一条"已审"标记按当前配置还算不算数：留标记之后配置可能被调高，旧标记不能顶替新要求。"""
+    deep_now：这次推送的改动按当前关键词要不要深审。不能只信标记里记的：留标记之后配置可能调高、
+    关键词可能增加；全量审查只看得到还在的文件，而这次推送可能删掉了一个敏感文件。"""
     who = record.get("reviewer")
     if not isinstance(who, dict) or not who.get("provider") or not who.get("model"):
         return False  # 老版本留下的标记没有记审查者，没法判断，重新审
@@ -344,11 +351,8 @@ def stamp_valid(section: dict, record: dict) -> bool:
         # 备用审查者只在"这次的改动固定审查者看不了"时才算数，这要看具体的推送范围；
         # 标记不记范围，所以不复用（现在也不再留这种标记，这里只挡老版本留下的）
         return False
-    choice, deep = pv.Choice(who["provider"], who["model"], who.get("effort")), bool(who.get("deep"))
-    if not deep and who.get("deep_keywords") != deep_keywords(section):
-        # 当时按普通档位审的；深审关键词后来变了，同样的文件现在可能要深审，没法确认就重新审
-        return False
-    return gate_grade(section, choice, deep)
+    choice = pv.Choice(who["provider"], who["model"], who.get("effort"))
+    return gate_grade(section, choice, bool(who.get("deep")) or deep_now)
 
 
 def main(argv: list[str] | None = None, prog: str = "codex-review") -> int:
@@ -415,7 +419,9 @@ def main(argv: list[str] | None = None, prog: str = "codex-review") -> int:
     deep = args.deep or bool(deep_hits)
     # 深审档位是给配置里那一类模型定的；临时换了别的类别就不硬套（别的类别未必有这个档位）
     if choice.provider == section.get("provider", "codex"):
-        choice.effort = pick_effort(choice.effort, section.get("deep_effort", "xhigh"), deep)
+        # 按实际生效的档位比：Gemini 的档位可能只写在型号末尾，不拆出来会把更高的档位换成 deep_effort
+        current = effective(choice.provider, choice.model, choice.effort)[1]
+        choice.effort = pick_effort(current, section.get("deep_effort", "xhigh"), deep)
     who = pv.LABELS[choice.provider]
     inline = choice.provider in INLINE_LIMITS
     # 备用审查者只给关卡那个固定审查者用：别的模型看不了，不能借这条路留下"已审"标记
@@ -527,7 +533,6 @@ def main(argv: list[str] | None = None, prog: str = "codex-review") -> int:
                 "model": model,
                 "effort": effort,
                 "deep": deep,
-                "deep_keywords": deep_keywords(section),
                 "fallback": False,
             }
             pass_record = str(

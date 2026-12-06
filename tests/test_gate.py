@@ -477,6 +477,23 @@ class GateReviewerTest(GateBase):
         self.assertEqual(len(calls), before + 1, "标记是按普通档位留的，新关键词要求深审，关卡要重新审")
         self.assertIn('model_reasoning_effort="xhigh"', calls[-1]["argv"])
 
+    def test_full_review_stamp_does_not_skip_deep_review_of_a_deleted_sensitive_file(self):
+        # 推送审查挡回：全量审查只看得到还在的文件，按普通档位留的标记不能放行"删掉 auth.py"这次推送
+        self.commit("auth.py", "check = True\n")
+        code, out = self.push()
+        self.assertEqual(code, 0, out)
+        git(self.repo, "rm", "-q", "auth.py")
+        git(self.repo, "commit", "-qm", "drop auth")
+        r = self.manual_review("--all")
+        self.assertTrue(r["pass_record"])
+        self.assertFalse(r["deep"])
+        before = len(self.review_calls())
+        code, out = self.push()
+        self.assertEqual(code, 0, out)
+        calls = self.review_calls()
+        self.assertEqual(len(calls), before + 1, "这次推送删了敏感文件，要深审")
+        self.assertIn('model_reasoning_effort="xhigh"', calls[-1]["argv"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import hashlib
 import json
 import re
 import subprocess
@@ -324,11 +325,20 @@ def load_team(path: Path) -> dict:
     return {**data, "roles": {r: validate(r, roles.get(r)) for r in ROLES}}
 
 
+def fingerprint(roles: dict) -> str:
+    """一份组队的指纹：展示给用户看的是哪一份，确认后保存的就必须是哪一份。"""
+    return hashlib.sha256(json.dumps(roles, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:12]
+
+
 def role_args(choice: dict) -> list[str]:
     """把一个角色的选择翻译成 role-* 命令的参数。"""
     args = ["--provider", choice["provider"], "--model", choice["model"]]
-    if choice.get("effort"):
-        args += ["--effort", choice["effort"]]
+    effort = choice.get("effort")
+    if not effort and choice["provider"] == "gemini":
+        # 档位只写在型号末尾时也要明说，否则角色命令会补上配置里的档位，把型号末尾那段换掉
+        effort = split_gemini(choice["model"])[1]
+    if effort:
+        args += ["--effort", effort]
     if choice["provider"] == "codex":
         args += ["--speed", choice.get("speed") or "standard"]
     return args
@@ -400,6 +410,11 @@ def main_config(argv: list[str] | None = None) -> int:
     for role, (_, _, name, _) in ROLES.items():
         sp.add_argument(f"--{role}", metavar="SPEC", help=f"{name}：{spec_help}（不写等于 default）")
     sp.add_argument("--reuse-last", action="store_true", help="以「上次的选择」为底，只改这次写明的角色")
+    sp.add_argument(
+        "--expect-last",
+        metavar="指纹",
+        help="和 --reuse-last 一起用（必填）：给用户看过的那份「上次的选择」的指纹（team-config show 会给出）",
+    )
     sp.add_argument("--run-dir", help="另存一份 team.json 到这个任务记录目录")
     add_file(sp)
     add_file(sub.add_parser("show", help="显示保存的选择"))
@@ -420,6 +435,16 @@ def main_config(argv: list[str] | None = None) -> int:
             return c.EXIT_OK
         if args.cmd == "save":
             last = load_team(state_file(cfg))["roles"] if args.reuse_last else {}
+            if args.reuse_last and not args.expect_last:
+                raise c.UsageError(
+                    "--reuse-last 要同时给 --expect-last <指纹>（先运行 team-config show，把那份给用户确认）"
+                )
+            if args.reuse_last and args.expect_last != fingerprint(last):
+                # 「上次的选择」是所有任务共用的：用户确认期间别的任务可能保存了新阵容
+                raise c.UsageError(
+                    "「上次的选择」在确认之后变了（可能是另一个任务刚保存了新的组队），没有保存。"
+                    "请重新运行 team-config show，把现在这份给用户看过、确认后再保存"
+                )
             roles = {}
             for r in ROLES:
                 spec = getattr(args, r)
@@ -436,7 +461,8 @@ def main_config(argv: list[str] | None = None) -> int:
             return c.EXIT_OK
         team = load_team(path)
         if args.cmd == "show":
-            c.emit(render_team(team, "保存的组队"), team, args.json)
+            team["fingerprint"] = fingerprint(team["roles"])
+            c.emit(render_team(team, "保存的组队") + f"\n- 指纹：{team['fingerprint']}", team, args.json)
             return c.EXIT_OK
         if args.cmd == "args":
             choice = team["roles"][args.role]

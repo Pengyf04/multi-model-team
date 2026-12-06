@@ -170,12 +170,32 @@ class TeamConfigTest(Base):
         self.config("save", "--ask", "claude:sonnet:high", "--work", "codex:gpt-test", "--review", "none")
         saved = json.loads(self.last.read_text())["roles"]
         self.assertEqual(saved["work"]["effort"], "xhigh", "没写档位又是默认型号：记下实际会生效的档位")
-        self.config("save", "--reuse-last", "--review", "codex:gpt-1:low", "--run-dir", str(self.tmp / "t2"))
+        shown = json.loads(self.config("show", "--json").stdout)["fingerprint"]
+        self.assertIn(shown, self.config("show").stdout)
+        reuse = ["save", "--reuse-last", "--review", "codex:gpt-1:low", "--run-dir", str(self.tmp / "t2")]
+        self.assertEqual(self.config(*reuse).returncode, 2, "沿用上次必须说明给用户看过的是哪一份")
+        self.assertEqual(self.config(*reuse, "--expect-last", shown).returncode, 0)
         again = json.loads((self.tmp / "t2" / "team.json").read_text())["roles"]
         self.assertEqual((again["ask"], again["work"]), (saved["ask"], saved["work"]))
         self.assertEqual(again["review"]["model"], "gpt-1")
         self.last.unlink()
-        self.assertEqual(self.config("save", "--reuse-last").returncode, 2, "没有上次的记录就明说")
+        self.assertEqual(
+            self.config("save", "--reuse-last", "--expect-last", shown).returncode, 2, "没有上次的记录就明说"
+        )
+
+    def test_reuse_last_refuses_a_lineup_the_user_did_not_see(self):
+        # 推送审查挡回：用户确认「沿用上次」期间，另一个任务保存了新阵容，不能把那份悄悄存成本次的
+        self.config("save", "--ask", "gemini:gemini-4-neon:high", "--work", "none", "--review", "none")
+        shown = json.loads(self.config("show", "--json").stdout)["fingerprint"]
+        self.config("save", "--ask", "claude:sonnet:high", "--work", "none", "--review", "none")  # 另一个任务
+        res = self.config("save", "--reuse-last", "--expect-last", shown, "--run-dir", str(self.tmp / "t3"))
+        self.assertEqual(res.returncode, 2, res.stdout)
+        self.assertIn("变了", res.stdout)
+        self.assertFalse((self.tmp / "t3" / "team.json").exists(), "没确认过的阵容不能落到本次任务里")
+
+    def test_args_keep_an_effort_that_only_lives_in_the_gemini_model_name(self):
+        choice = {"provider": "gemini", "model": "gemini-4-neon-low", "effort": None}
+        self.assertEqual(team.role_args(choice)[-2:], ["--effort", "low"], "否则角色命令会补上配置里的档位")
 
     def test_probe_reports_each_role(self):
         self.config(

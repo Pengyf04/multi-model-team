@@ -28,7 +28,12 @@ EXIT_ESCALATE = 4
 EXIT_BLOCKING = 5
 EXIT_TIMEOUT = 124
 
-EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"  # git 的空 tree
+
+def empty_tree(repo: Path) -> str:
+    """git 的空 tree。它的 ID 随仓库的对象格式变（SHA-1 / SHA-256），不能写死。"""
+    return subprocess.run(
+        ["git", "hash-object", "-t", "tree", os.devnull], cwd=repo, capture_output=True, text=True, check=True
+    ).stdout.strip()
 
 
 class UsageError(Exception):
@@ -202,7 +207,7 @@ def git_diff_all(path: Path, base: str | None, binary: bool = True) -> bytes:
         subprocess.run(["git", "add", "-A"], cwd=path, env=env, check=True, capture_output=True)
         res = subprocess.run(
             # binary=False 是给人或模型读的：--text 让被标成二进制的文件也按文本列出内容
-            ["git", "diff", "--cached", *DIFF_PLAIN, "--binary" if binary else "--text", base or EMPTY_TREE],
+            ["git", "diff", "--cached", *DIFF_PLAIN, "--binary" if binary else "--text", base or empty_tree(path)],
             cwd=path,
             env=env,
             capture_output=True,

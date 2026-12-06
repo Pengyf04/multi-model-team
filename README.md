@@ -83,7 +83,7 @@ skill 只在手动输入时运行，不会被自动触发。流程：
 | 命令 | 作用 |
 |---|---|
 | `team-models [--provider 类别] [--top N]` | 实时列出三类模型当前排在前面的型号（默认各 6 个），以及每个型号可选的档位和速度档。只查列表，不消耗额度。 |
-| `team-config defaults\|save\|show\|args <角色>\|probe` | 保存、读取每个角色的选择。`save --ask/--work/--review <default\|none\|类别:型号[:档位[:速度档]]>`，加 `--reuse-last` 以上次的选择为底；`args` 输出该角色对应的命令参数；`probe` 用选定的模型各发一句话确认调得通（消耗极少量额度，会在各家留下一条会话记录）。 |
+| `team-config defaults\|save\|show\|args <角色>\|probe` | 保存、读取每个角色的选择。`save --ask/--work/--review <default\|none\|类别:型号[:档位[:速度档]]>`，加 `--reuse-last --expect-last <指纹>` 以上次的选择为底（指纹由 `show` 给出，上次的选择在确认后变了就拒绝保存）；`args` 输出该角色对应的命令参数；`probe` 用选定的模型各发一句话确认调得通（消耗极少量额度，会在各家留下一条会话记录）。 |
 | `role-ask [--role plan\|copywriting\|ask] [--isolate] [--resume ID] <目录> -` | 只读顾问。禁止写入；调用前后比对目录指纹，被改动则退出码 3。`--isolate` 在临时副本里运行，并禁止顾问读原目录：Codex 只放行副本的读取权限（开工前自检，确认不了就拒绝开工），Gemini 加一条禁读原目录的规则，Claude 的文件工具只能碰工作目录。 |
 | `codex-worktree create\|list\|remove <仓库> <名字>` | 给写代码角色建独立工作台：`<仓库名>.worktrees/<名字>`，分支 `codex/<名字>`。删除时若有未提交改动或被忽略的本地文件（依赖、缓存除外）会拒绝，确认不要再加 `--force`。 |
 | `role-work [--resume ID] [--allow-dirty] <工作台> -` | 写代码：只能写该工作台、不能联网。交回改动文件、**实际执行过的命令及退出码**（Gemini 不提供命令清单，会明确警告）、diff，以及标注"未经核实"的模型汇报。 |

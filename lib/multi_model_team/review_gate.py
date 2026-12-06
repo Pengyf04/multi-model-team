@@ -224,9 +224,13 @@ def review(repo: Path, branch: str, base: str | None, local_sha: str) -> int:
         try:  # 标记是按当时的配置留的：配置后来调高了（或标记来自老版本），就不算数，重新审
             from . import codex_review
 
-            if not codex_review.stamp_valid(c.load_config().get("codex_review", {}), rec):
+            section = c.load_config().get("codex_review", {})
+            # 这次推送要不要深审，按本次的基准和目标提交重新算（删掉敏感文件也算），不沿用标记里记的
+            files = codex_review.push_files(repo, base, local_sha)
+            deep_now = bool(codex_review.needs_deep(files, section.get("deep_path_keywords", [])))
+            if not codex_review.stamp_valid(section, rec, deep_now):
                 rec = None
-        except c.UsageError:
+        except (c.UsageError, subprocess.CalledProcessError):
             rec = None
     if rec:
         print(f"[3/3] Codex 审查：这份代码 {rec['time']} 已审查通过，不重复审")

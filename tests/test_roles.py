@@ -2,6 +2,7 @@
 
 import json
 import os
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -763,24 +764,47 @@ class ReviewRoleTest(Base):
         from multi_model_team import codex_review
 
         who = {"provider": "codex", "model": "sol", "effort": "high", "deep": False, "fallback": False}
-        who["deep_keywords"] = []
         section = {"provider": "codex", "model": "sol", "effort": "high"}
-        self.assertTrue(codex_review.stamp_valid(section, {"reviewer": who}))
-        self.assertFalse(codex_review.stamp_valid({**section, "effort": "xhigh"}, {"reviewer": who}), "配置调高了")
-        self.assertFalse(codex_review.stamp_valid({**section, "model": "sol-2"}, {"reviewer": who}))
-        self.assertFalse(codex_review.stamp_valid(section, {"tree": "t"}), "老版本的标记没记审查者")
+        valid = codex_review.stamp_valid
+        self.assertTrue(valid(section, {"reviewer": who}, False))
+        self.assertFalse(valid({**section, "effort": "xhigh"}, {"reviewer": who}, False), "配置调高了")
+        self.assertFalse(valid({**section, "model": "sol-2"}, {"reviewer": who}, False))
+        self.assertFalse(valid(section, {"tree": "t"}, False), "老版本的标记没记审查者")
         backup = {**who, "model": "bk", "fallback": True}
         gate = {"provider": "claude", "model": "sonnet", "fallback_model": "bk", "fallback_effort": "high"}
-        self.assertFalse(codex_review.stamp_valid(gate, {"reviewer": backup}), "备用审查者的记录不跨范围复用")
-        self.assertFalse(codex_review.stamp_valid(section, {"reviewer": backup}))
-        # 深审关键词后来变了：按普通档位审过的记录不能顶替，已经按深审档位审的不受影响
-        keyed = {**section, "deep_path_keywords": ["Billing"]}
-        self.assertFalse(codex_review.stamp_valid(keyed, {"reviewer": who}), "新增了深审关键词")
-        self.assertTrue(codex_review.stamp_valid(keyed, {"reviewer": {**who, "deep_keywords": ["billing"]}}))
-        old = {k: v for k, v in who.items() if k != "deep_keywords"}
-        self.assertFalse(codex_review.stamp_valid(section, {"reviewer": old}), "老标记没记关键词")
-        deep = {**old, "effort": "xhigh", "deep": True}
-        self.assertTrue(codex_review.stamp_valid(keyed, {"reviewer": deep}), "深审过的记录不看关键词")
+        self.assertFalse(valid(gate, {"reviewer": backup}, False), "备用审查者的记录不跨范围复用")
+        self.assertFalse(valid(section, {"reviewer": backup}, False))
+        # 这次推送要深审：按普通档位审过的记录不能顶替，已经按深审档位审的可以
+        self.assertFalse(valid(section, {"reviewer": who}, True))
+        self.assertTrue(valid(section, {"reviewer": {**who, "effort": "xhigh"}}, True))
+        self.assertTrue(valid(section, {"reviewer": {**who, "effort": "xhigh", "deep": True}}, False))
+
+    def test_gemini_deep_review_does_not_lower_an_effort_from_the_model_name(self):
+        self.reviewer_config('provider = "gemini"\nmodel = "gem-x-high"')
+        cfg = Path(self.env["MULTI_MODEL_TEAM_CONFIG"])
+        cfg.write_text(cfg.read_text().replace('deep_effort = "xhigh"', 'deep_effort = "high"'))
+        self.change()
+        code, r, res = self.run_bin(
+            "role-review", str(self.repo), "--deep", "--model", "gem-x-xhigh", env={"FAKE_REVIEW_JSON": PASS_JSON}
+        )
+        self.assertEqual(code, 0, res.stdout + res.stderr)
+        self.assertEqual(opt(self.calls()[-1]["argv"], "--model"), "gem-x-xhigh", "深审只升不降")
+
+    def test_sha256_repo_full_review_gets_its_diff(self):
+        # 推送审查挡回：空 tree 的 ID 随对象格式变，写死 SHA-1 的会让首次推送的全量审查取不到改动
+        repo = self.tmp / "sha256"
+        res = subprocess.run(
+            ["git", "init", "-q", "--object-format=sha256", "-b", "main", str(repo)], capture_output=True
+        )
+        if res.returncode != 0:
+            self.skipTest("这个 git 不支持 SHA-256 仓库")
+        (repo / "a.txt").write_text("hello\n")
+        for cmd in (["add", "."], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"]):
+            subprocess.run(["git", *cmd], cwd=repo, check=True, capture_output=True)
+        self.reviewer_config('provider = "claude"\nmodel = "sonnet"')
+        code, r, res = self.run_bin("role-review", str(repo), "--all", env={"FAKE_REVIEW_JSON": PASS_JSON})
+        self.assertEqual((code, r["status"]), (0, "PASS"), res.stdout + res.stderr)
+        self.assertIn("+hello", self.calls()[-1]["stdin"])
 
     def test_fallback_needs_configuration(self):
         self.reviewer_config('provider = "gemini"\nmodel = "gem-x-high"')
