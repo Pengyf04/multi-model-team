@@ -34,7 +34,10 @@ class Base(unittest.TestCase):
 [paths]
 codex = "{FAKES / "fake_codex"}"
 agy = "{FAKES / "fake_agy"}"
+claude = "{FAKES / "fake_claude"}"
 runs_root = "{self.runs}"
+[claude]
+config_dir = "{self.tmp / "claude-config"}"
 [agy_ask]
 model = "gem-test"
 timeout = "30s"

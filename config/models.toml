@@ -6,10 +6,18 @@
 # codex / agy 的路径不存在时，会自动回退到 PATH 里找同名命令
 codex = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"
 agy = "~/.local/bin/agy"
+claude = "~/.local/bin/claude"
 # 未传 --run-dir 时，每次调用的记录目录建在这里
 runs_root = "~/.multi-model-team/runs"
 
+[claude]
+# 终端版 Claude 用自己的登录目录；留空则用 claude 的默认目录
+config_dir = "~/.claude-cli-official"
+
+# 下面三段是三个角色的默认模型，也是推送前关卡用的固定配置。
+# provider 可选 codex / gemini / claude；临时换一次用命令行的 --provider --model --effort --speed。
 [agy_ask]
+provider = "gemini"
 # Gemini 的档位已经编码在模型名里（-low/-medium/-high/-xhigh）
 model = "gemini-4-neon-high"
 timeout = "15m"
@@ -17,13 +25,18 @@ timeout = "15m"
 kill_grace = "60s"
 
 [codex_worker]
+provider = "codex"
 model = "gpt-6.2-astra"
 effort = "xhigh"
+# 速度档（只有 Codex 有）：standard 标准 / fast 快速（用量消耗更多）/ ultrafast 超快（仅部分模型）
+speed = "fast"
 timeout = "60m"
 
 [codex_review]
+provider = "codex"
 model = "gpt-6.2-sol"
 effort = "high"
+speed = "fast"
 # 改动涉及下列关键词的文件时自动用深审档位
 deep_effort = "xhigh"
 max_rounds = 2

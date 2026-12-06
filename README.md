@@ -5,11 +5,18 @@
 
 让 Claude、Gemini、Codex 在同一个开发任务里分工协作的 Claude Code skill 和配套命令行工具。
 
-- **Claude（Claude Code 主会话）当总指挥**：理解需求、拆解、派活、合并、验收、用人话汇报。
-- **Gemini（通过官方 Antigravity CLI `agy`）当军师**：独立出一份方案、给界面文案和交互提意见，全程只读。
-- **Codex（通过 Codex CLI）干活和把关**：在独立的 git 工作台里写接口已定的成块代码，上线前做结构化代码审查。
+四个角色，其中三个每次任务都可以选要不要启用、用哪个模型：
 
-人只在两处出现：提需求、拍板。
+| 角色 | 做什么 | 权限 | 默认模型 |
+|---|---|---|---|
+| **总指挥** | 理解需求、拆解、派活、合并、验收、用人话汇报，以及没启用的角色的活 | 主会话的权限 | Claude Code 当前会话的模型（固定） |
+| **只读顾问** | 独立出一份方案、给界面文案和交互提意见 | 只读 | Gemini `gemini-4-neon`（high） |
+| **写代码** | 在独立的 git 工作台里写接口已定的成块代码 | 只能写工作台，不能联网 | Codex `gpt-6.2-astra`（xhigh，快速） |
+| **审查** | 上线前做结构化代码审查 | 只读 | Codex `gpt-6.2-sol`（high，快速） |
+
+后三个角色都可以换成 Codex、Gemini（官方 Antigravity CLI `agy`）、Claude（终端版 `claude`）里的任意型号，并分别选推理档位（effort）；Codex 还能选速度档（标准 / 快速 / 超快）。型号列表每次实时从各家 CLI 取，新模型上线后自动出现在可选项里。**权限只由角色决定，和选哪个模型无关。**
+
+人只在几处出现：提需求、组队、拍板。
 
 ## 前提条件
 
@@ -19,10 +26,11 @@
 | Python 3.11+ | 只用标准库，无需安装第三方包 |
 | git | 工作台、审查、推送前关卡都基于 git |
 | [Claude Code](https://claude.com/claude-code) | 运行 `/multi-model-team` skill |
-| [Codex CLI](https://github.com/openai/codex) | 已登录（`codex login`），用于 `codex-worker` / `codex-review` |
-| Antigravity CLI `agy` | 已登录 Google 账号，用于 `agy-ask` |
+| [Codex CLI](https://github.com/openai/codex) | 已登录（`codex login`）。默认的写代码、审查角色和推送前关卡用它 |
+| Antigravity CLI `agy` | 已登录 Google 账号。默认的只读顾问用它 |
+| 终端版 Claude（`claude`） | 可选。想让某个角色用 Claude 时才需要，已登录即可 |
 
-只用推送前关卡和守卫（`review-gate`、`guard-check`）时，不需要 `agy`。
+三家 CLI 不必都装：缺哪一家，组队时那一类模型就显示为不可用，其余照常。只用推送前关卡和守卫（`review-gate`、`guard-check`）时，只需要 Codex。
 
 ## 安装
 
@@ -34,13 +42,13 @@ scripts/install.sh
 
 `install.sh` 会：
 
-- 把六个命令软链到 `~/.local/bin`（请确保它在 `PATH` 里）；
+- 把全部命令软链到 `~/.local/bin`（请确保它在 `PATH` 里）；
 - 把 skill 软链到 `~/.claude/skills/multi-model-team`，可用 `--skills-dir <目录>` 追加其他 skills 目录；
-- 检查 Python、`codex`、`agy` 是否可用。
+- 检查 Python、`codex`、`agy`、`claude` 是否可用。
 
 可重复运行；目标位置已有别人的文件时会停下，不会覆盖。
 
-模型名、推理档位、超时、CLI 路径都在 [`config/models.toml`](config/models.toml) 里改。`codex` / `agy` 的配置路径不存在时，会自动回退到 `PATH` 里找同名命令。也可以用环境变量 `MULTI_MODEL_TEAM_CONFIG` 指向另一份配置。
+各角色的默认模型、推理档位、速度档、超时、CLI 路径都在 [`config/models.toml`](config/models.toml) 里改；这份配置也是推送前关卡用的固定配置，不跟随每次任务的选择。终端版 Claude 用哪个登录目录在 `[claude] config_dir` 里设。`codex` / `agy` / `claude` 的配置路径不存在时，会自动回退到 `PATH` 里找同名命令。也可以用环境变量 `MULTI_MODEL_TEAM_CONFIG` 指向另一份配置。
 
 ## 用法
 
@@ -52,26 +60,34 @@ scripts/install.sh
 
 skill 只在手动输入时运行，不会被自动触发。流程：
 
-1. **理解与分级**：小活 Claude 自己做，不派。
-2. **双方案**：Claude 出一份；Gemini 只拿到用户原话和必要背景，独立出一份；Claude 合并，写明采纳与不采纳的理由。
+0. **组队**：先问启用哪些角色（默认全部启用，总指挥不可取消）。阵容和任务不匹配时总指挥会直说并请你二次确认，确认后照你的来，没启用的角色的活由总指挥承担。然后定模型和参数：可以「全部用默认」「沿用上次」，或逐个角色选类别、型号、档位、速度档。选完会实际调用一次确认都调得通。
+1. **理解与分级**：小活总指挥自己做，不派。
+2. **方案设计**：总指挥出一份；只读顾问只拿到用户原话和必要背景，独立出一份；总指挥合并，写明采纳与不采纳的理由。
 3. 🔴 **卡点 A**：用户确认方案。
-4. **派活执行**：接口定死、和页面无关的模块交给 Codex，在独立工作台里做；前端、胶水代码 Claude 自己做；界面文案请 Gemini 当顾问。
-5. **收货合并**：Claude 读 diff、自己跑测试，不信任何模型的口头汇报。
-6. **审查**：Codex 审查，最多两轮；挡上线的问题必须写出触发路径。
-7. 🔴 **卡点 B**：用户确认后再提交、推送。
+4. 🔴 **卡点 A2**：总指挥按阵容把工作拆给各角色，列表给用户确认。
+5. **派活执行**：接口定死、和页面无关的模块交给写代码角色，在独立工作台里做；前端、胶水代码总指挥自己做；界面文案请只读顾问提意见。
+6. **收货合并**：总指挥读 diff、自己跑测试，不信任何模型的口头汇报。
+7. **审查**：审查角色审查，最多两轮；挡上线的问题必须写出触发路径。
+8. 🔴 **卡点 B**：用户确认后再提交、推送。
+
+想单独看当前有哪些模型可选，在终端运行 `team-models`；看上次的组队运行 `team-config show`。
 
 每个任务的过程记录放在 `~/.multi-model-team/runs/<项目名>-<日期>-<任务>/`，不放进项目仓库。
 
-## 六个命令
+## 命令
 
 任务内容建议写进文件，再用 `-` 从标准输入传入。每个命令都输出结果摘要，记录目录里有 `result.json`；加 `--json` 只输出 JSON。
 
+三个角色命令都接受 `--provider codex|gemini|claude --model 型号 [--effort 档位] [--speed standard|fast|ultrafast]`，不给就用配置里的默认；换类别时必须同时给 `--model`，速度档只有 Codex 支持。也可以用 `--team-file team.json` 直接取 `team-config` 保存的选择；该角色没指派或文件读不了时命令拒绝运行，不会退回默认模型。`agy-ask`、`codex-worker`、`codex-review` 是它们的旧名字，用法相同，继续可用。
+
 | 命令 | 作用 |
 |---|---|
-| `agy-ask [--role plan\|copywriting\|ask] [--isolate] [--resume ID] <目录> -` | 以只读顾问身份调用 Gemini。用单次生效的 deny 规则加沙箱禁止写入，调用前后比对目录指纹，被改动则退出码 3。`--isolate` 在临时副本里运行。 |
-| `codex-worktree create\|list\|remove <仓库> <名字>` | 给 Codex 建独立工作台：`<仓库名>.worktrees/<名字>`，分支 `codex/<名字>`。删除时若有未提交改动或被忽略的本地文件（依赖、缓存除外）会拒绝，确认不要再加 `--force`。 |
-| `codex-worker [--resume ID] [--allow-dirty] <工作台> -` | 让 Codex 在工作台里干活：只能写该工作台、不能联网。交回改动文件、**实际执行过的命令及退出码**、diff，以及标注"未经核实"的 Codex 汇报。 |
-| `codex-review [--uncommitted\|--base 分支\|--commit SHA\|--all] [--round N --previous 上轮result.json] [--deep] <仓库>` | 用 Codex 做只读、结构化的代码审查。退出码：0 可上线；5 有挡上线问题；4 超过轮数交人决定；1 失败；124 超时。改动路径涉及钱、权限、对外消息时自动用深审档位。 |
+| `team-models [--provider 类别] [--top N]` | 实时列出三类模型当前排在前面的型号（默认各 6 个），以及每个型号可选的档位和速度档。只查列表，不消耗额度。 |
+| `team-config defaults\|save\|show\|args <角色>\|probe` | 保存、读取每个角色的选择。`save --ask/--work/--review <default\|none\|类别:型号[:档位[:速度档]]>`，加 `--reuse-last` 以上次的选择为底；`args` 输出该角色对应的命令参数；`probe` 用选定的模型各发一句话确认调得通（消耗极少量额度，会在各家留下一条会话记录）。 |
+| `role-ask [--role plan\|copywriting\|ask] [--isolate] [--resume ID] <目录> -` | 只读顾问。禁止写入；调用前后比对目录指纹，被改动则退出码 3。`--isolate` 在临时副本里运行。 |
+| `codex-worktree create\|list\|remove <仓库> <名字>` | 给写代码角色建独立工作台：`<仓库名>.worktrees/<名字>`，分支 `codex/<名字>`。删除时若有未提交改动或被忽略的本地文件（依赖、缓存除外）会拒绝，确认不要再加 `--force`。 |
+| `role-work [--resume ID] [--allow-dirty] <工作台> -` | 写代码：只能写该工作台、不能联网。交回改动文件、**实际执行过的命令及退出码**（Gemini 不提供命令清单，会明确警告）、diff，以及标注"未经核实"的模型汇报。 |
+| `role-review [--uncommitted\|--base 分支\|--commit SHA\|--all] [--round N --previous 上轮result.json] [--deep] <仓库>` | 只读、结构化的代码审查。退出码：0 可上线；5 有挡上线问题；4 超过轮数交人决定；1 失败；124 超时。改动路径涉及钱、权限、对外消息时自动用深审档位（仅当审查用的是配置里那一类模型）。只有用配置里的模型、档位不低于配置时，通过后才留下"已审"标记供推送关卡复用。Claude、Gemini 不能自己运行 git，改动由命令附在要求里，超过上限（Claude 约 400KB、Gemini 约 100KB）或含 NUL 字节的文件会直接失败并建议改用 Codex。 |
 | `review-gate install\|uninstall\|status\|reset <仓库>` | 给仓库装推送前关卡（git pre-push 钩子）。 |
 | `guard-check [<仓库>] [--update-baseline]` | 执行项目里的守卫规则。 |
 
@@ -108,11 +124,14 @@ message = "金额一律用整数分，改用 toCents()"
 
 ## 安全说明
 
-- **Gemini 只读**：deny 规则禁止写文件和执行命令，并开沙箱；调用前后比对目录指纹。需要更保险时加 `--isolate`，原目录完全不暴露。
-- **Codex 受限**：`workspace-write` 沙箱，只能写工作台，不能联网；默认要求工作台干净，便于区分 Codex 的改动。
+- **权限跟角色走**。只读顾问和审查：Codex 用只读沙箱；Gemini 用 deny 规则禁止写文件和执行命令并开沙箱；Claude 只给读文件、搜索工具。只读顾问调用前后还会比对目录指纹，需要更保险时加 `--isolate`，原目录完全不暴露。
+- **写代码受限**：只能写工作台，不能联网，不能改 `.git` 和 `.claude`。Codex 用 `workspace-write` 沙箱；Claude 用沙箱加按路径放行的写权限，沙箱起不来就报错而不是裸跑；Gemini 用按路径放行的写规则加沙箱。默认要求工作台干净，便于区分模型的改动。各家沙箱都允许写系统临时目录。
+- **终端版 Claude 被隔离调用**：不读用户和项目的设置文件、不加载 MCP 服务，目标项目里的 `.claude/settings.json` 放宽不了它的权限；会话里的 `ANTHROPIC_*` 等环境变量不会带过去。
+- **Gemini 写代码的已知局限**：它被权限规则拦住时会悄悄中止却仍报告成功，也不提供执行过的命令清单。`role-work` 会对"没有留下任何改动"和"命令无法核对"给出警告，验收测试必须由总指挥亲自跑。
+- **工作目录路径里有 `( ) [ ] { } * ? ! ,` 时**，Claude 和 Gemini 的写代码角色会拒绝开工：这些字符会让按路径放行的规则失效。
 - **不信汇报**：所有模型的汇报都只作参考，以实际执行的命令、退出码、diff 和 Claude 自己跑的测试为准。
 - **本地钩子可被绕过**：`git push --no-verify` 能跳过 pre-push 钩子；需要强制保证时请配合 CI 和分支保护。
-- 调用各家 CLI 会消耗你自己的订阅额度。`agy-ask` 会关闭自动扣除 AI Credits（`useG1Credits: false`）。
+- 调用各家 CLI 会消耗你自己的订阅额度；Codex 的快速、超快档更快但更耗用量。调用 Gemini 时会关闭自动扣除 AI Credits（`useG1Credits: false`）。
 
 ## 开发与测试
 

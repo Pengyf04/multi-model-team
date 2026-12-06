@@ -10,7 +10,25 @@ import time
 argv = sys.argv[1:]
 stdin = sys.stdin.read() if "-" in argv else ""
 with open(os.environ["FAKE_LOG"], "a", encoding="utf-8") as f:
-    f.write(json.dumps({"argv": argv, "cwd": os.getcwd(), "stdin": stdin}, ensure_ascii=False) + "\n")
+    record = {"argv": argv, "cwd": os.getcwd(), "stdin": stdin}
+    if os.environ.get("FAKE_ENV_DUMP"):
+        record["leaked"] = sorted(k for k in os.environ if k.startswith(("ANTHROPIC_", "CLAUDE")))
+    f.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+if argv[:2] == ["debug", "models"]:  # team-models 取型号列表
+    if os.environ.get("FAKE_MODELS_FAIL"):
+        sys.exit("not logged in")
+    tiers = [{"id": "priority"}]
+    levels = [{"effort": e} for e in ("high", "low", "xhigh")]
+    models = [
+        {"slug": f"gpt-{i}", "display_name": f"GPT {i}", "visibility": "list", "priority": i}
+        | {"supported_reasoning_levels": levels, "default_reasoning_level": "low", "service_tiers": tiers}
+        for i in range(8, 0, -1)
+    ]
+    models[-1]["service_tiers"] = [*tiers, {"id": "ultrafast"}]  # gpt-1：排第一，支持超快
+    models.append({"slug": "gpt-hidden", "visibility": "hide", "priority": 0})
+    print(os.environ.get("FAKE_CODEX_MODELS") or json.dumps({"models": models}))
+    sys.exit(0)
 
 time.sleep(float(os.environ.get("FAKE_SLEEP", "0")))
 out_path = argv[argv.index("-o") + 1]

@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""测试用的假 claude：记录参数、标准输入和关键环境变量，按环境变量模拟 stream-json 输出。"""
+
+import json
+import os
+import sys
+
+argv = sys.argv[1:]
+stdin = sys.stdin.read()
+with open(os.environ["FAKE_LOG"], "a", encoding="utf-8") as f:
+    record = {
+        "argv": argv,
+        "cwd": os.getcwd(),
+        "stdin": stdin,
+        "env": {
+            k: os.environ.get(k)
+            for k in (
+                "CLAUDE_CONFIG_DIR",
+                "ANTHROPIC_API_KEY",
+                "ANTHROPIC_BASE_URL",
+                "ANTHROPIC_AUTH_TOKEN",
+                "ANTHROPIC_MODEL",
+                "CLAUDE_CODE_OAUTH_TOKEN",
+                "CLAUDE_CODE_USE_BEDROCK",
+                "CLAUDE_EFFORT",
+                "CLAUDE_CODE_USER_EMAIL",
+            )
+        },
+    }
+    f.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+if "--input-format" in argv:  # team-models 的握手：返回 /model 里的型号列表
+    if os.environ.get("FAKE_MODELS_FAIL"):
+        sys.exit("not logged in")
+    levels = ["low", "medium", "high"]
+    models = [
+        {"value": "default", "resolvedModel": "claude-opus-9", "displayName": "Default"},
+        {"value": "opus", "resolvedModel": "claude-opus-9", "displayName": "Opus 9", "supportedEffortLevels": levels},
+        {"value": "sonnet", "resolvedModel": "claude-sonnet-9", "displayName": "Sonnet 9"},
+    ]
+    assert json.loads(stdin)["request"]["subtype"] == "initialize"
+    print(json.dumps({"type": "control_response", "response": {"response": {"models": models}}}))
+    sys.exit(0)
+
+if os.environ.get("FAKE_CLAUDE_WRITE"):
+    with open(os.environ["FAKE_CLAUDE_WRITE"], "w") as f:
+        f.write("new\n")
+
+session = argv[argv.index("--resume") + 1] if "--resume" in argv else "sess-1"
+events = [{"type": "system", "subtype": "init", "session_id": session}]
+if os.environ.get("FAKE_CLAUDE_CMD"):
+    events.append(
+        {
+            "type": "assistant",
+            "session_id": session,
+            "message": {
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "t1",
+                        "name": "Bash",
+                        "input": {"command": os.environ["FAKE_CLAUDE_CMD"]},
+                    }
+                ]
+            },
+        }
+    )
+    events.append(
+        {
+            "type": "user",
+            "session_id": session,
+            "message": {
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "t1",
+                        "is_error": bool(os.environ.get("FAKE_CLAUDE_CMD_FAIL")),
+                    }
+                ]
+            },
+        }
+    )
+denied = os.environ.get("FAKE_CLAUDE_DENIED")
+if denied:
+    # 真实 CLI 的这类事件里 message 是一段文字，不是对象
+    events.append({"type": "system", "subtype": "permission_denied", "tool_name": denied, "message": "/x/outside"})
+is_error = bool(os.environ.get("FAKE_CLAUDE_ERROR"))
+result = {
+    "type": "result",
+    "subtype": os.environ.get("FAKE_CLAUDE_SUBTYPE", "success"),
+    "permission_denials": [{"tool_name": denied, "tool_input": {}}] if denied else [],
+    "session_id": session,
+    "is_error": is_error,
+    "result": "boom" if is_error else "都做完了",
+    "duration_ms": 1200,
+    "usage": {"output_tokens": 5},
+    "modelUsage": {os.environ.get("FAKE_CLAUDE_ACTUAL", "claude-sonnet-5-5"): {}},
+}
+if "--json-schema" in argv:
+    result["structured_output"] = json.loads(
+        os.environ.get("FAKE_REVIEW_JSON", '{"summary": "没问题", "findings": []}')
+    )
+if not os.environ.get("FAKE_CLAUDE_NO_RESULT"):
+    events.append(result)
+for e in events:
+    print(json.dumps(e, ensure_ascii=False))
+sys.exit(1 if is_error and not os.environ.get("FAKE_CLAUDE_EXIT_ZERO") else 0)

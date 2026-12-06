@@ -33,7 +33,7 @@ link() {  # link <源> <目标>
 
 echo "命令 → $BIN_DIR"
 mkdir -p "$BIN_DIR"
-for cmd in agy-ask codex-worker codex-review codex-worktree review-gate guard-check; do
+for cmd in agy-ask codex-worker codex-review role-ask role-work role-review team-models team-config codex-worktree review-gate guard-check; do
     chmod +x "$ROOT/bin/$cmd"
     link "$ROOT/bin/$cmd" "$BIN_DIR/$cmd"
 done
@@ -49,7 +49,7 @@ mkdir -p "$HOME/.multi-model-team/runs"
 echo "检查依赖"
 case ":$PATH:" in *":$BIN_DIR:"*) echo "  ✓ $BIN_DIR 在 PATH 中" ;; *) echo "  ⚠ $BIN_DIR 不在 PATH 中，请加入" ;; esac
 python3 -c 'import sys; assert sys.version_info >= (3, 11)' && echo "  ✓ python3 $(python3 -V | cut -d' ' -f2)" || echo "  ✗ 需要 Python 3.11+"
-for tool in agy codex; do
+for tool in agy codex claude; do
     p=$(python3 -c "import sys; sys.path.insert(0, '$ROOT/lib'); from multi_model_team.common import load_config; print(load_config()['paths']['$tool'])")
     [ -x "$p" ] && echo "  ✓ $tool：$p" || echo "  ✗ 找不到 $tool：$p（改 config/models.toml 的 [paths]）"
 done

@@ -12,7 +12,24 @@ with open(os.environ["FAKE_LOG"], "a", encoding="utf-8") as f:
         record["files"] = sorted(
             os.path.relpath(os.path.join(d, n), os.getcwd()) for d, _, names in os.walk(os.getcwd()) for n in names
         )
+    if os.environ.get("FAKE_ENV_DUMP"):
+        record["leaked"] = sorted(k for k in os.environ if k.startswith(("ANTHROPIC_", "CLAUDE")))
     f.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+if sys.argv[1:2] == ["models"]:  # team-models 取型号列表
+    if os.environ.get("FAKE_MODELS_FAIL"):
+        sys.exit("not logged in")
+    print("Fetching available models...")
+    for line in (
+        "gemini-4-neon-high\tGemini 4 Neon (High)",
+        "gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)",
+        "gemini-4-neon-low\tGemini 4 Neon (Low)",
+        "gemini-4-carbon-medium\tGemini 4 Carbon (Medium)",
+        "gemini-pro-orchestrator\tOrchestrator (Carbon)",
+        "claude-opus-5-5-high\tClaude Opus 5.5 (High)",
+    ):
+        print(line)
+    sys.exit(0)
 
 time.sleep(float(os.environ.get("FAKE_SLEEP", "0")))
 if os.environ.get("FAKE_AGY_TOUCH"):  # 模拟总指挥同时在改原目录
@@ -28,7 +45,9 @@ print(
         {
             "conversation_id": "conv-1",
             "status": status,
-            "response": f"回答，见 {os.getcwd()}/a.txt\n",
+            "response": os.environ["FAKE_REVIEW_JSON"]
+            if "--json-schema" in sys.argv and os.environ.get("FAKE_REVIEW_JSON")
+            else f"回答，见 {os.getcwd()}/a.txt\n",
             "error": "boom" if status != "SUCCESS" else None,
             "duration_seconds": 0.1,
             "num_turns": 1,

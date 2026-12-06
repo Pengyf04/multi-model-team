@@ -4,7 +4,7 @@
 
 ## 目标
 
-一个独立的 Claude Code skill：Claude 当总指挥，负责理解需求、拆解、派活、合并、验收；Gemini 当军师（独立方案、文案与交互顾问，只读）；Codex 负责接口已定的成块代码和上线前审查。人只在提需求和拍板时出现。
+一个独立的 Claude Code skill：当前会话模型当总指挥，负责理解需求、拆解、派活、合并、验收；另有只读顾问（独立方案、文案与交互）、写代码（接口已定的成块代码）、审查（上线前把关）三个角色。这三个角色每次任务由用户决定是否启用、各用 Codex / Gemini / Claude 的哪个型号和参数；没启用的角色的活由总指挥承担。人只在提需求、组队和拍板时出现。
 
 ## 关键决定
 
@@ -15,7 +15,13 @@
 | 只读保证 | 单次生效的 deny 规则（禁写文件、禁执行命令）+ 沙箱 + 调用前后目录指纹比对；可选 `--isolate` 在临时副本中运行。 |
 | Codex 工作台 | 派活时自动建 git worktree（独立分支 `codex/<名字>`），Claude 先装依赖再派活，交回后由 Claude 读 diff、跑测试、合并。 |
 | 审查 | 用 `codex exec`（只读沙箱）+ `--output-schema` 取结构化结果；不用 `codex exec review`，因为它不允许自定义要求与范围参数同时使用，且忽略 output schema。 |
-| 记录目录 | `~/.multi-model-team/runs/<项目名>-<日期>-<任务>/`，不放项目里：避免 Gemini 读到 Claude 的草稿，也避免弄脏仓库。 |
+| 记录目录 | `~/.multi-model-team/runs/<项目名>-<日期>-<任务>/`，不放项目里：避免只读顾问读到总指挥的草稿，也避免弄脏仓库。 |
+| 角色与模型解耦 | 权限只由角色决定（ask 只读、work 只写工作台且不联网、review 只读加固定输出格式），`lib/multi_model_team/providers.py` 负责把"角色 + 模型 + 参数"翻译成三家 CLI 各自的调用，并把结果整理成同一种结构。模型变了、某家不可用了，换一个参数即可。 |
+| 型号列表 | 每次实时取：`codex debug models`、`agy models`、终端版 Claude 的握手响应（即 `/model` 里那份）。都只查列表、不发对话。各取前 6；Gemini 同一系列的不同档位合成一项；agy 里的 Claude 型号不算。 |
+| 非 Codex 的审查者 | Claude 只有读文件工具、Gemini 禁命令，都跑不了 `git diff`。改动由包装脚本取出附在要求里；超过上限直接判失败，不允许"没看到改动就通过"。审查结果在本地再按 schema 校验一遍，看不懂的一律算失败。 |
+| 终端版 Claude 的隔离 | `--restricted --strict-mcp-config --permission-mode dontAsk`，工具按角色显式列出；写代码时开沙箱（`failIfUnavailable`）、禁联网、写权限按绝对路径放行、显式禁止 `.git` 和 `.claude`；去掉 `ANTHROPIC_*` 等环境变量，用配置里指定的登录目录。 |
+| 推送关卡的模型 | 固定用 `config/models.toml`，不跟随每次任务的组队：关卡是长期有效的保证，不应被某次任务的临时选择削弱。因此任务里的审查只有用了关卡那个模型、档位不低于它，通过后才留"已审"标记供关卡复用；否则推送时关卡照常自己审。 |
+| 角色命令取模型 | `--team-file team.json`，由命令自己读组队文件。不用 shell 拼接参数：拼接在角色没指派或文件损坏时会得到空串，命令就会悄悄改用默认模型。 |
 | 关卡位置 | 本地 git pre-push 钩子；本地钩子可被 `--no-verify` 绕过，强制保证交给 CI 与分支保护。 |
 
 ## 架构
@@ -23,37 +29,43 @@
 | 层 | 职责 | 实现 |
 |---|---|---|
 | 调度层 | 理解需求、拆解、按规则派活、合并、验收 | Claude Code 主会话 + `skill/multi-model-team/SKILL.md` |
-| 执行层 | 安全地调用其他模型 | `agy-ask`、`codex-worker`、`codex-review`、`codex-worktree` |
+| 组队层 | 列出可选模型，保存、读取、探测每个角色的选择 | `team-models`、`team-config` |
+| 执行层 | 按角色安全地调用其他模型 | `role-ask`、`role-work`、`role-review`（旧名 `agy-ask`、`codex-worker`、`codex-review`）、`codex-worktree` |
 | 关卡层 | 推送前把关、把纠错变成检查 | `review-gate`、`guard-check` |
 
 ```
-bin/        六个命令入口（薄壳，调用 lib/）
+bin/        命令入口（薄壳，调用 lib/）
 lib/        multi_model_team/ 实现
-prompts/    给 Gemini / Codex 的固定要求
+prompts/    给各角色的固定要求
 schemas/    review.schema.json（审查结果结构）
 config/     models.toml：角色 → 模型 / 档位 / 超时 / CLI 路径
 skill/      multi-model-team/SKILL.md：分工、硬规则、流程
 scripts/    install.sh
-tests/      假 CLI（fake_codex / fake_agy）+ 单元测试
+tests/      假 CLI（fake_codex / fake_agy / fake_claude）+ 单元测试
 ```
 
 ## 调度流程（状态机）
 
 ```
-理解分级 → 双方案（Claude + Gemini 各自独立）→ 合并 → 🔴卡点A（人确认方案）
-       → 派活执行（Codex 工作台 / Claude 自己 / Gemini 文案顾问）
-       → Claude 读 diff、跑测试 → Codex 审查（最多两轮）→ 🔴卡点B（人确认交付）
+组队（选角色 → 质询与二次确认 → 定模型和参数 → 保存并探测）
+       → 理解分级 → 方案设计（总指挥 + 只读顾问各自独立）→ 合并 → 🔴卡点A（人确认方案）
+       → 🔴卡点A2（人确认各角色的分工）
+       → 派活执行（写代码角色的工作台 / 总指挥自己 / 只读顾问提文案意见）
+       → 总指挥读 diff、跑测试 → 审查角色审查（最多两轮）→ 🔴卡点B（人确认交付）
 ```
 
-所有状态落在记录目录的文件里（`task.md`、`plan.md`、`state.md`、`dispatch/`、`review-N/` 等），用结构化结果（`result.json`、退出码）决定走向。
+组队结果存在记录目录的 `team.json`，同时记为"上次的选择"（`~/.multi-model-team/last-team.json`）。之后每次调用角色命令都加 `--team-file`，不手写型号。
+
+所有状态落在记录目录的文件里（`team.json`、`task.md`、`plan.md`、`state.md`、`dispatch/`、`review-N/` 等），用结构化结果（`result.json`、退出码）决定走向。
 
 ### 派活规则
 
-- 几十行以内的改动、修审查问题、要和页面来回对接口的，Claude 自己做：派一次活的沟通成本可能比活本身还大。
-- 接口已定死、和页面无关的独立模块交给 Codex；Claude 定接口和验收标准。
-- 大方案让 Gemini 独立出一份：只给用户原话和必要背景，不给 Claude 的草稿和倾向。
-- 界面文案和交互由 Claude 先做一版，再请 Gemini 当顾问改，Claude 核实后采纳。
-- 任何模型的汇报都"不算数"：以实际执行的命令及退出码、diff、Claude 自己跑的测试为准。
+- 几十行以内的改动、修审查问题、要和页面来回对接口的，总指挥自己做：派一次活的沟通成本可能比活本身还大。
+- 接口已定死、和页面无关的独立模块交给写代码角色；总指挥定接口和验收标准。
+- 大方案让只读顾问独立出一份：只给用户原话和必要背景，不给总指挥的草稿和倾向。
+- 界面文案和交互由总指挥先做一版，再请只读顾问提意见，总指挥核实后采纳。
+- 任何模型的汇报都"不算数"：以实际执行的命令及退出码、diff、总指挥自己跑的测试为准。
+- 没启用的角色不派活：对应的工作由总指挥自己做，并在汇报里说明。
 
 ## 审查规则
 
@@ -83,7 +95,7 @@ tests/      假 CLI（fake_codex / fake_agy）+ 单元测试
 
 ## 测试
 
-- `tests/` 用假的 `codex` / `agy` CLI 覆盖参数、权限、超时、结果判定、工作台、守卫欠账、钩子安装和推送到本地模拟远程仓库的各种情形，不调用真模型。
+- `tests/` 用假的 `codex` / `agy` / `claude` CLI 覆盖参数、权限、超时、结果判定、工作台、守卫欠账、钩子安装和推送到本地模拟远程仓库的各种情形，不调用真模型。
 - CI：Ubuntu / macOS × Python 3.11–3.14 跑全部用例；ruff 检查与格式；覆盖率门槛；shellcheck 检查安装脚本。
 - 真模型验证在开发阶段手工进行（冒烟、真实小任务演练、本地模拟远程推送），不进 CI。
 

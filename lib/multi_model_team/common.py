@@ -42,7 +42,7 @@ def load_config() -> dict:
     paths = cfg.setdefault("paths", {})
     if "runs_root" in paths:
         paths["runs_root"] = os.path.expanduser(paths["runs_root"])
-    for key in ("codex", "agy"):
+    for key in ("codex", "agy", "claude"):
         paths[key] = resolve_executable(paths.get(key), key)
     return cfg
 
@@ -171,7 +171,16 @@ def redact_url(url: str) -> str:
     return url
 
 
-def git_diff_all(path: Path, base: str | None) -> bytes:
+# 取 diff 一律不走用户配置的外部 diff 工具、文本转换和着色：它们会让内容变样甚至消失
+DIFF_PLAIN = ("--no-ext-diff", "--no-textconv", "--no-color")
+
+
+def child_env() -> dict:
+    """给其他模型的 CLI 用的环境变量：去掉当前 Claude 会话注入的身份、会话、密钥类变量。"""
+    return {k: v for k, v in os.environ.items() if not k.startswith(("ANTHROPIC_", "CLAUDE"))}
+
+
+def git_diff_all(path: Path, base: str | None, binary: bool = True) -> bytes:
     """工作区相对 base 的完整差异（原始字节），包括未跟踪（未被忽略）的新文件。
 
     用临时索引和临时对象目录：不动真正的暂存区，新文件的内容也不会写进仓库共享的对象库，
@@ -192,8 +201,14 @@ def git_diff_all(path: Path, base: str | None) -> bytes:
         }
         subprocess.run(["git", "add", "-A"], cwd=path, env=env, check=True, capture_output=True)
         res = subprocess.run(
-            ["git", "diff", "--cached", "--binary", base or EMPTY_TREE], cwd=path, env=env, capture_output=True
+            # binary=False 是给人或模型读的：--text 让被标成二进制的文件也按文本列出内容
+            ["git", "diff", "--cached", *DIFF_PLAIN, "--binary" if binary else "--text", base or EMPTY_TREE],
+            cwd=path,
+            env=env,
+            capture_output=True,
         )
+        if res.returncode != 0:
+            raise RuntimeError(f"取不到改动内容：{res.stderr.decode('utf-8', errors='replace').strip()}")
         return res.stdout
 
 
