@@ -57,7 +57,7 @@ case ":$PATH:" in *":$BIN_DIR:"*) echo "  ✓ $BIN_DIR 在 PATH 中" ;; *) echo 
 python3 -c 'import sys; assert sys.version_info >= (3, 11)' && echo "  ✓ python3 $(python3 -V | cut -d' ' -f2)" || echo "  ✗ 需要 Python 3.11+"
 for tool in agy codex claude; do
     p=$(python3 -c "import sys; sys.path.insert(0, '$ROOT/lib'); from multi_model_team.common import load_config; print(load_config()['paths']['$tool'])")
-    [ -x "$p" ] && echo "  ✓ $tool：$p" || echo "  ✗ 找不到 $tool：$p（改 config/models.toml 的 [paths]）"
+    [ -x "$p" ] && echo "  ✓ ${tool}：${p}" || echo "  ✗ 找不到 ${tool}：${p}（改 config/models.toml 的 [paths]）"
 done
 echo "完成。新开一个 Claude Code 会话后即可使用 /multi-model-team"
 if [ "$CODEX" = 1 ]; then

@@ -8,7 +8,7 @@ run_tool() {  # run_tool <工具> [参数...]
     local tool="$1"; shift
     if command -v "$tool" >/dev/null 2>&1; then "$tool" "$@"
     elif command -v uvx >/dev/null 2>&1; then uvx "$tool" "$@"
-    else echo "✗ 找不到 $tool（pip install $tool 或安装 uv）" >&2; return 1
+    else echo "✗ 找不到 ${tool}（pip install $tool 或安装 uv）" >&2; return 1
     fi
 }
 

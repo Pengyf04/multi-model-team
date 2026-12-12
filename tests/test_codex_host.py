@@ -168,7 +168,7 @@ class InstallTest(Base):
     def install(self, *args):
         home = self.tmp / "home"
         home.mkdir(exist_ok=True)
-        env = {**self.env, "HOME": str(home)}
+        env = {**self.env, "HOME": str(home), "LC_ALL": "en_US.UTF-8"}
         res = subprocess.run(["bash", str(ROOT / "scripts/install.sh"), *args], env=env, capture_output=True, text=True)
         return home, res
 
@@ -184,6 +184,12 @@ class InstallTest(Base):
             os.path.realpath(home / ".codex/skills/multi-model-team"), str((ROOT / "skill/multi-model-team").resolve())
         )
         self.assertIn("$multi-model-team", res.stdout)
+
+    def test_shell_variables_are_not_glued_to_chinese_text(self):
+        # macOS 自带的 bash 3.2 会把紧跟在变量名后面的中文标点当成变量名的一部分，输出丢字、乱码：要写成 ${x}
+        for script in (ROOT / "scripts").glob("*.sh"):
+            for n, line in enumerate(script.read_text().splitlines(), 1):
+                self.assertNotRegex(line, r"\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7f]", f"{script.name}:{n}")
 
     def test_does_not_overwrite_a_foreign_skill(self):
         mine = self.tmp / "home/.codex/skills/multi-model-team"
