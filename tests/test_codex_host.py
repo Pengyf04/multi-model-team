@@ -72,6 +72,29 @@ class ProtectedDirsTest(Base):
                 self.assertIn(path, r["protected_files"])
                 self.assertTrue(any(path in w for w in r["warnings"]))
 
+    def test_ignored_settings_are_found(self):
+        (self.repo / ".gitignore").write_text(".codex/\n")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "ignore")
+        mine = self.repo / ".codex/mine.toml"
+        mine.parent.mkdir()
+        mine.write_text("用户自己的")
+        code, r, _ = self.work("ok.txt")
+        self.assertEqual((code, r["protected_files"]), (0, []), "原本就有的、没动过的不算")
+        code, r, _ = self.work("m/.codex/config.toml", "--allow-dirty")
+        self.assertEqual((code, r["protected_files"]), (1, ["m/.codex/config.toml"]))
+
+    def test_undecodable_file_names_still_give_a_result(self):
+        # macOS 的文件系统不许建这种文件名，直接写进 git 的提交里
+        blob = subprocess.run(
+            ["git", "hash-object", "-w", "--stdin"], cwd=self.repo, input=b"x", capture_output=True, check=True
+        ).stdout.strip()
+        base = common.git_head(self.repo)
+        entry = b"100644 " + blob + b"\tm/.codex/\xff.toml\0"
+        subprocess.run(["git", "update-index", "-z", "--index-info"], cwd=self.repo, input=entry, check=True)
+        git(self.repo, "commit", "-qm", "x")
+        self.assertEqual(common.git_changed_paths(self.repo, base), ["m/.codex/\\xff.toml"])
+
     def test_ordinary_changes_pass(self):
         code, r, _ = self.work("codex/config.toml")
         self.assertEqual((code, r["status"], r["protected_files"]), (0, "DONE", []))
@@ -98,6 +121,19 @@ class TeamConfigPathTest(Base):
             self.assertEqual(code, 2, res.stdout)
         self.assertEqual(mine.read_text(), "keep")
         self.assertEqual(list((self.tmp / "elsewhere").iterdir()), [])
+
+    def test_run_dir_itself_must_be_inside_the_records(self):
+        outside = self.tmp / "shared"
+        outside.mkdir(mode=0o755)
+        (self.runs / "t").mkdir(parents=True)
+        (self.runs / "t/team.json").write_text("{}")
+        (outside / "team.json").symlink_to(self.runs / "t/team.json")
+        code, _, _ = self.run_bin("team-config", "save", "--run-dir", str(outside))
+        self.assertEqual((code, outside.stat().st_mode & 0o777), (2, 0o755))
+
+    def test_runs_root_follows_the_config(self):
+        res = subprocess.run([str(BIN / "team-config"), "runs-root"], env=self.env, capture_output=True, text=True)
+        self.assertEqual(res.stdout.strip(), str(self.runs.resolve()))
 
 
 class InstallTest(Base):

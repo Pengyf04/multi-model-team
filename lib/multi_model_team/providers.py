@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -34,6 +35,31 @@ CLAUDE_READ_TOOLS = "Read Grep Glob"
 # 所以任意层级都拦。用命令写不一定拦得住（各家沙箱只保证根目录那几处），由 role-work 事后再查一遍改动
 PROTECTED_DIRS = (".git", ".claude", ".codex")
 PROTECTED_GLOBS = tuple(f"{prefix}{d}/**" for d in PROTECTED_DIRS for prefix in ("", "**/"))
+
+
+def settings_snapshot(root: Path) -> dict[str, str]:
+    """工作台里各层 .claude、.codex 的内容指纹，包括被 git 忽略的：忽略的文件不进 diff，但工具照样会读。"""
+    snap = {}
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d.casefold() != ".git"]
+        here = Path(dirpath)
+        inside = bool(protected_paths([here.relative_to(root).as_posix()]))
+        for name in [*filenames, *(d for d in dirnames if (here / d).is_symlink())]:
+            p = here / name
+            if not inside and name.casefold() not in PROTECTED_DIRS[1:]:
+                continue
+            try:
+                if p.is_symlink():
+                    mark = f"-> {os.readlink(p)}"
+                elif p.is_file():
+                    mark = hashlib.sha256(p.read_bytes()).hexdigest()
+                else:
+                    mark = "special"
+            except OSError as e:
+                mark = f"unreadable {e.errno}"
+            rel = os.fsencode(p.relative_to(root).as_posix()).decode("utf-8", errors="backslashreplace")
+            snap[rel] = mark
+    return snap
 
 
 def protected_paths(paths: list[str]) -> list[str]:

@@ -31,6 +31,7 @@ disable-model-invocation: true
 ## 工具（已装在 ~/.local/bin）
 
 - `team-models [--json]`：实时列出三类模型当前各排前 6 的型号，以及每个型号能选的档位（effort）和速度档
+- `team-config runs-root`：输出记录目录的位置（默认 `~/.multi-model-team/runs`，可在配置里改），本次的 `$RUN` 必须建在它下面
 - `team-config defaults|save|show|probe`：保存、读取本次组队；`save --reuse-last --expect-last <指纹>` 以上次的选择为底，`save --base-file <team.json>` 以本次任务的组队为底只换某个角色；`probe` 用选定的模型各发一句话确认调得通
 - `role-ask [--role plan|copywriting|ask] [--isolate] [--resume 会话ID] [--run-dir 目录] <模型参数> <项目目录> -`
 - `codex-worktree create|list|remove <仓库> <名字>`：写代码角色的独立工作台，分支 `codex/<名字>`
@@ -64,7 +65,7 @@ disable-model-invocation: true
 所有过程文件放在统一目录，**不放进项目**（避免顾问读到你的草稿，也不弄脏仓库）：
 
 ```
-RUN=~/.multi-model-team/runs/<项目名>-<YYYYMMDD>-<任务短名>
+RUN=<team-config runs-root 输出的目录>/<项目名>-<YYYYMMDD>-<任务短名>
 ```
 
 项目名取 git 主仓库目录名；任务短名用小写英文和短横线。每一步结束都更新 `$RUN/state.md`：当前步骤、已做完的、各会话 ID、工作台路径、待用户决定的事。上下文被压缩后，先读 `state.md` 和 `$RUN/team.json`（`team-config show --file $RUN/team.json`）再继续。

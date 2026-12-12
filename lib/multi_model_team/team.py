@@ -309,16 +309,19 @@ def validate(role: str, choice) -> dict | None:
     return {"provider": provider, "model": model, "effort": effort, "speed": speed if provider == "codex" else None}
 
 
+def runs_root(cfg: dict) -> Path:
+    return Path(cfg["paths"]["runs_root"]).expanduser().resolve()
+
+
 def state_file(cfg: dict) -> Path:
     return Path(cfg["paths"]["runs_root"]).expanduser().parent / "last-team.json"
 
 
 def check_save_target(cfg: dict, target: Path) -> None:
     """组队只许存成「上次的选择」或记录目录里的 team.json。
-    Codex 用户可能对 team-config 选了"以后不再询问"，不能让它换个参数就覆盖别处的文件。"""
-    real, last = target.resolve(), state_file(cfg)
-    root = Path(cfg["paths"]["runs_root"]).expanduser().resolve()
-    in_records = real.name == "team.json" and real.is_relative_to(root)
+    这条命令会在沙箱外运行，不能让它换个参数就覆盖别处的文件；所在目录会被收紧权限，也要一起查。"""
+    real, last, root = target.resolve(), state_file(cfg), runs_root(cfg)
+    in_records = real.name == "team.json" and all(p.is_relative_to(root) for p in (real, target.parent.resolve()))
     if not in_records and real != last.parent.resolve() / last.name:
         raise c.UsageError(f"组队只能存成记录目录（{root}）里的 team.json，没有保存：{target}")
 
@@ -417,6 +420,7 @@ def main_config(argv: list[str] | None = None) -> int:
 
     sp = sub.add_parser("defaults", help="显示配置里各角色的默认选择")
     sp.add_argument("--json", action="store_true", help="只输出 JSON 结果")
+    sub.add_parser("runs-root", help="输出记录目录的位置（配置里的 runs_root），各任务的记录都建在它下面")
     sp = sub.add_parser("save", help="保存本次选择（同时记为「上次的选择」）")
     for role, (_, _, name, _) in ROLES.items():
         sp.add_argument(f"--{role}", metavar="SPEC", help=f"{name}：{spec_help}（不写等于 default）")
@@ -446,6 +450,9 @@ def main_config(argv: list[str] | None = None) -> int:
         if args.cmd in ("save", "probe"):
             c.refuse_codex_sandbox()
         cfg = c.load_config()
+        if args.cmd == "runs-root":
+            print(runs_root(cfg))
+            return c.EXIT_OK
         path = Path(args.file).expanduser() if getattr(args, "file", None) else state_file(cfg)
         if args.cmd == "defaults":
             team = {"roles": {r: validate(r, role_default(cfg, r)) for r in ROLES}}

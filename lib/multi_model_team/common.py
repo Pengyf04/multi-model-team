@@ -161,7 +161,8 @@ def run_logged(
 
 
 def git(cwd: Path, *args: str, check: bool = True) -> str:
-    res = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+    # 文件名可以是任意字节：解不出来的写成 \xNN，不能让整条命令崩掉
+    res = subprocess.run(["git", *args], cwd=cwd, capture_output=True, encoding="utf-8", errors="backslashreplace")
     if check and res.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} 失败：{res.stderr.strip()}")
     return res.stdout

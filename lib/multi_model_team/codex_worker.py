@@ -58,6 +58,7 @@ def main(argv: list[str] | None = None, prog: str = "codex-worker") -> int:
 
     head_before = c.git_head(wt)
     diff_before = c.git_diff_all(wt, head_before)  # 工作树原本就有改动时（--allow-dirty），靠它判断这次有没有新改动
+    settings_before = pv.settings_snapshot(wt)
     out = pv.run(choice, "work", cfg=cfg, cwd=wt, prompt=prompt, timeout=timeout, run_dir=run_dir, resume=args.resume)
 
     head_after = c.git_head(wt)
@@ -85,7 +86,11 @@ def main(argv: list[str] | None = None, prog: str = "codex-worker") -> int:
             warnings.append(f"有 {len(failed)} 条命令以非零退出码结束，请核对汇报是否如实")
     warnings += [w for w in (pv.model_mismatch(choice, out), pv.denied_warning(out)) if w]
 
-    protected = pv.protected_paths(c.git_changed_paths(wt, head_before))
+    settings_after = pv.settings_snapshot(wt)
+    touched = [
+        k for k in settings_before.keys() | settings_after.keys() if settings_before.get(k) != settings_after.get(k)
+    ]
+    protected = pv.protected_paths([*c.git_changed_paths(wt, head_before), *touched])
 
     if out.timed_out:
         status, code, error = "TIMEOUT", c.EXIT_TIMEOUT, f"超过 {timeout} 秒未结束，已终止"
