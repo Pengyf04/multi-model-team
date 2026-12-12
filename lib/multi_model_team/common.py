@@ -180,9 +180,27 @@ def redact_url(url: str) -> str:
 DIFF_PLAIN = ("--no-ext-diff", "--no-textconv", "--no-color")
 
 
+# Codex 会话注入的变量里只留这两个：登录目录和公司网络的证书路径，都不是会话身份或密钥
+CODEX_ENV_KEPT = {"CODEX_HOME", "CODEX_CA_CERTIFICATE"}
+
+
 def child_env() -> dict:
-    """给其他模型的 CLI 用的环境变量：去掉当前 Claude 会话注入的身份、会话、密钥类变量。"""
-    return {k: v for k, v in os.environ.items() if not k.startswith(("ANTHROPIC_", "CLAUDE"))}
+    """给其他模型的 CLI 用的环境变量：去掉当前会话（Claude Code 或 Codex）注入的身份、会话、沙箱、密钥类变量。"""
+    return {
+        k: v
+        for k, v in os.environ.items()
+        if k in CODEX_ENV_KEPT or not k.startswith(("ANTHROPIC_", "CLAUDE", "CODEX_"))
+    }
+
+
+def refuse_codex_sandbox() -> None:
+    """总指挥是 Codex 时，命令默认在它的沙箱里跑：不能联网、写不了记录目录、也开不了队员自己的沙箱。
+    与其半路报出看不懂的底层错误，不如一开始就说清楚（沙箱外运行时没有这两个变量，2026-12-12 实测）。"""
+    if os.environ.get("CODEX_SANDBOX") or os.environ.get("CODEX_SANDBOX_NETWORK_DISABLED"):
+        raise UsageError(
+            "正运行在 Codex 的沙箱里，没有开工：沙箱里不能联网、写不了记录目录，也启动不了其他模型。"
+            "请申请在沙箱外运行这条命令（由用户批准），不要改用别的方式绕过"
+        )
 
 
 def git_diff_all(path: Path, base: str | None, binary: bool = True) -> bytes:

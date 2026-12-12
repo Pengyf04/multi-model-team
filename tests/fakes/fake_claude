@@ -27,6 +27,8 @@ with open(os.environ["FAKE_LOG"], "a", encoding="utf-8") as f:
             )
         },
     }
+    if os.environ.get("FAKE_ENV_DUMP"):
+        record["leaked"] = sorted(k for k in os.environ if k.startswith(("ANTHROPIC_", "CODEX_")))
     f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 if "--input-format" in argv:  # team-models 的握手：返回 /model 里的型号列表

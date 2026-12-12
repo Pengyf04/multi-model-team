@@ -271,8 +271,9 @@ class WorkRoleTest(Base):
         self.assertIn("--restricted", argv)
         self.assertIn("--strict-mcp-config", argv)
         denied = opt(argv, "--disallowedTools")
-        for rule in (f"Write(/{wt}/.git/**)", f"Edit(/{wt}/.git/**)", f"Write(/{wt}/.claude/**)"):
-            self.assertIn(rule, denied)
+        for d in (".git", ".claude", ".codex"):
+            self.assertIn(f"Write(/{wt}/{d}/**)", denied)
+            self.assertIn(f"Edit(/{wt}/{d}/**)", denied)
         sandbox = json.loads(opt(argv, "--settings"))["sandbox"]
         self.assertEqual(
             (
@@ -327,7 +328,7 @@ class WorkRoleTest(Base):
         perms = json.loads(opt(argv, "--settings"))["permissions"]
         wt = self.repo.resolve()
         self.assertEqual(perms["allow"], [f"write_file({wt}/**)", "command(*)"])
-        self.assertEqual(perms["deny"], [f"write_file({wt}/.git/**)", f"write_file({wt}/.claude/**)"])
+        self.assertEqual(perms["deny"], [f"write_file({wt}/{d}/**)" for d in (".git", ".claude", ".codex")])
         self.assertIn("--sandbox", argv)
         self.assertEqual(opt(argv, "--mode"), "accept-edits")
         self.assertNotIn("--dangerously-skip-permissions", argv)
@@ -351,10 +352,14 @@ class WorkRoleTest(Base):
 
     def test_session_identity_is_not_passed_to_other_clis(self):
         env = {"CLAUDE_CODE_USER_EMAIL": "me@example.com", "ANTHROPIC_API_KEY": "sk-x", "CLAUDE_EFFORT": "max"}
+        env |= {"CODEX_THREAD_ID": "t-1", "CODEX_PERMISSION_PROFILE": "x", "CODEX_API_KEY": "sk-y", "CODEX_HOME": "/h"}
         self.run_bin("role-work", str(self.repo), "任务", env={**env, "FAKE_ENV_DUMP": "1"})
         self.run_bin("role-ask", str(self.repo), "问题", env={**env, "FAKE_ENV_DUMP": "1"})
+        claude = ["--provider", "claude", "--model", "sonnet"]
+        self.run_bin("role-ask", str(self.repo), "问题", *claude, env={**env, "FAKE_ENV_DUMP": "1"})
+        self.assertEqual(len(self.calls()), 3)
         for call in self.calls():
-            self.assertEqual(call["leaked"], [], "当前会话的身份、密钥类变量不能带给别家 CLI")
+            self.assertEqual(call["leaked"], ["CODEX_HOME"], "当前会话的身份、密钥类变量不能带给别家 CLI")
 
     def test_special_characters_in_path_are_refused(self):
         import shutil

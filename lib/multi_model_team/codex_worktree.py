@@ -90,6 +90,11 @@ def main(argv: list[str] | None = None) -> int:
     if not NAME_RE.match(args.name):
         print("codex-worktree：名字只能用小写字母、数字和短横线，且以字母或数字开头")
         return c.EXIT_USAGE
+    try:
+        c.refuse_codex_sandbox()  # 工作台建在仓库外面，还要写 .git
+    except c.UsageError as e:
+        print(f"codex-worktree：{e}")
+        return c.EXIT_USAGE
     path, branch = worktree_path(root, args.name), f"codex/{args.name}"
 
     if args.action == "create":

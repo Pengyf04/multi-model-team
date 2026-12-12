@@ -4,13 +4,13 @@
 
 ## 目标
 
-一个独立的 Claude Code skill：当前会话模型当总指挥，负责理解需求、拆解、派活、合并、验收；另有只读顾问（独立方案、文案与交互）、写代码（接口已定的成块代码）、审查（上线前把关）三个角色。这三个角色每次任务由用户决定是否启用、各用 Codex / Gemini / Claude 的哪个型号和参数；没启用的角色的活由总指挥承担。人只在提需求、组队和拍板时出现。
+一个独立的 skill（Claude Code 和 Codex 客户端都能用）：当前会话模型当总指挥，负责理解需求、拆解、派活、合并、验收；另有只读顾问（独立方案、文案与交互）、写代码（接口已定的成块代码）、审查（上线前把关）三个角色。这三个角色每次任务由用户决定是否启用、各用 Codex / Gemini / Claude 的哪个型号和参数；没启用的角色的活由总指挥承担。人只在提需求、组队和拍板时出现。
 
 ## 关键决定
 
 | 事项 | 结论与理由 |
 |---|---|
-| 形态 | 独立 skill，只在用户手动输入 `/multi-model-team` 时运行，不写进全局 CLAUDE.md，避免影响日常会话。 |
+| 形态 | 独立 skill，只在用户手动调用（Claude Code 里 `/multi-model-team`，Codex 里 `$multi-model-team`）时运行，不写进全局 CLAUDE.md，避免影响日常会话。 |
 | Gemini 接入 | 官方 Antigravity CLI `agy`，走个人订阅；单次调用关闭自动扣费（`useG1Credits: false`）。 |
 | 只读保证 | 单次生效的 deny 规则（禁写文件、禁执行命令）+ 沙箱 + 调用前后目录指纹比对；可选 `--isolate` 在临时副本中运行。Codex 的只读沙箱全盘可读，隔离时改用只放行副本的权限配置（`default_permissions` + `permissions.<名字>.filesystem`），开工前用 `codex sandbox` 实测"能跑命令、读不到副本外、列不出原目录"，确认不了就不开工；隔离时不允许续接 Codex 会话（续接会恢复旧会话的工作目录，自检只测了新副本）。Gemini 的读文件工具不限路径，隔离时加 `read_file(<原目录>/**)` 的 deny 规则（agy 里 deny 优先于 allow，写不成白名单）。Claude 靠 `--restricted` 把文件工具限制在工作目录。三家都在 2026-12-06 实测过读不到原目录里被忽略的文件。 |
 | 任务怎么传 | 三家都走标准输入（agy 用 `--input-format stream-json`），不放进进程参数：进程参数对同机其他账号可见，而审查时任务里带着整份改动。 |
@@ -20,7 +20,8 @@
 | 角色与模型解耦 | 权限只由角色决定（ask 只读、work 只写工作台且不联网、review 只读加固定输出格式），`lib/multi_model_team/providers.py` 负责把"角色 + 模型 + 参数"翻译成三家 CLI 各自的调用，并把结果整理成同一种结构。模型变了、某家不可用了，换一个参数即可。 |
 | 型号列表 | 每次实时取：`codex debug models`、`agy models`、终端版 Claude 的握手响应（即 `/model` 里那份）。都只查列表、不发对话。各取前 6；Gemini 同一系列的不同档位合成一项；agy 里的 Claude 型号不算。 |
 | 非 Codex 的审查者 | Claude 只有读文件工具、Gemini 禁命令，都跑不了 `git diff`。改动由包装脚本取出附在要求里；超过上限、含 NUL 直接判失败，不允许"没看到改动就通过"。审查结果在本地再按 schema 逐字段校验一遍（必填字段、多余字段、类型），不合格一律算失败。 |
-| 终端版 Claude 的隔离 | `--restricted --strict-mcp-config --permission-mode dontAsk`，工具按角色显式列出；写代码时开沙箱（`failIfUnavailable`）、禁联网、写权限按绝对路径放行、显式禁止 `.git` 和 `.claude`；去掉 `ANTHROPIC_*` 等环境变量，用配置里指定的登录目录。 |
+| 终端版 Claude 的隔离 | `--restricted --strict-mcp-config --permission-mode dontAsk`，工具按角色显式列出；写代码时开沙箱（`failIfUnavailable`）、禁联网、写权限按绝对路径放行、显式禁止 `.git`、`.claude` 和 `.codex`；去掉 `ANTHROPIC_*` 等环境变量，用配置里指定的登录目录。 |
+| 总指挥用 Codex 时 | 两边共用一份 SKILL.md，差异只写在 `references/codex.md`。Codex 沙箱里不能联网、不能嵌套沙箱，角色命令须经用户批准在沙箱外运行；命令检测到 `CODEX_SANDBOX` 就说明原因并停下。传给其他 CLI 的环境变量去掉全部 `CODEX_*`，只留 `CODEX_HOME` 和 `CODEX_CA_CERTIFICATE`。不替用户改 Codex 的权限设置，安装也要用 `--codex` 明确指定。 |
 | 推送关卡的模型 | 固定用 `config/models.toml`，不跟随每次任务的组队：关卡是长期有效的保证，不应被某次任务的临时选择削弱。因此任务里的审查只有用了关卡那个模型、实际生效的档位不低于它（Gemini 的档位在型号末尾，拆开再比；关卡自己会用哪一档，和执行审查时用同一个函数算；配置没写档位时只认同样没指定的）、CLI 报告的实际模型也对得上，通过后才留"已审"标记供关卡复用；否则推送时关卡照常自己审。标记里记着是谁审的，关卡复用前按当前配置再判一次：配置后来调高了、或标记来自不记审查者的老版本，都重新审；这次推送要不要深审也按本次的基准和目标提交重新算（关键词后来增加了、或这次删掉了敏感文件而全量审查看不到它），标记是按普通档位留的就重新审。关卡自己审时如果实际模型对不上，也不放行。 |
 | 关卡的备用审查者 | 关卡固定用 Claude / Gemini 时，含二进制或过大的改动它们看不了，同一次推送会一直失败。关卡调用审查时带 `--fallback-codex`：这种情况改用配置里 `fallback_model` 指定的 Codex，它的通过让这一次推送放行。只有当前审查者就是关卡那个固定审查者时才走这条路。备用审查者的通过不留“已审”标记：它算不算数取决于这次的改动范围，同一份代码换个范围推送时，固定审查者可能看得了，要重新判断。 |
 | 沿用上次的组队 | 「上次的选择」是所有任务共用的一个文件。`team-config show` 给出指纹，`save --reuse-last` 必须带 `--expect-last <指纹>`：用户确认期间别的任务改了它，就拒绝保存，避免把用户没看过的阵容（以及随之而来的另一家模型服务）用到本次任务。任务中途换某个角色的模型（比如审查者看不了二进制改动，换成 Codex）用 `save --base-file <本次的 team.json>`，不经过共用文件。 |
@@ -31,7 +32,7 @@
 
 | 层 | 职责 | 实现 |
 |---|---|---|
-| 调度层 | 理解需求、拆解、按规则派活、合并、验收 | Claude Code 主会话 + `skill/multi-model-team/SKILL.md` |
+| 调度层 | 理解需求、拆解、按规则派活、合并、验收 | Claude Code 或 Codex 主会话 + `skill/multi-model-team/SKILL.md` |
 | 组队层 | 列出可选模型，保存、读取、探测每个角色的选择 | `team-models`、`team-config` |
 | 执行层 | 按角色安全地调用其他模型 | `role-ask`、`role-work`、`role-review`（旧名 `agy-ask`、`codex-worker`、`codex-review`）、`codex-worktree` |
 | 关卡层 | 推送前把关、把纠错变成检查 | `review-gate`、`guard-check` |
@@ -42,7 +43,7 @@ lib/        multi_model_team/ 实现
 prompts/    给各角色的固定要求
 schemas/    review.schema.json（审查结果结构）
 config/     models.toml：角色 → 模型 / 档位 / 超时 / CLI 路径
-skill/      multi-model-team/SKILL.md：分工、硬规则、流程
+skill/      multi-model-team/：SKILL.md（分工、硬规则、流程）、references/codex.md（Codex 里的不同做法）、agents/openai.yaml（Codex 的显示与触发设置）
 scripts/    install.sh
 tests/      假 CLI（fake_codex / fake_agy / fake_claude）+ 单元测试
 ```

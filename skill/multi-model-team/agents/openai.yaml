@@ -1,0 +1,7 @@
+interface:
+  display_name: "多模型协作"
+  short_description: "Codex、Gemini、Claude 分工完成开发任务，角色和模型由你选"
+  default_prompt: "用 $multi-model-team 完成这个任务："
+
+policy:
+  allow_implicit_invocation: false

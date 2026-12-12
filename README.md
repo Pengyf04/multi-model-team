@@ -3,13 +3,13 @@
 [![CI](https://github.com/Pengyf04/multi-model-team/actions/workflows/ci.yml/badge.svg)](https://github.com/Pengyf04/multi-model-team/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-让 Claude、Gemini、Codex 在同一个开发任务里分工协作的 Claude Code skill 和配套命令行工具。
+让 Claude、Gemini、Codex 在同一个开发任务里分工协作的 skill（Claude Code 和 Codex 客户端都能用）和配套命令行工具。
 
 四个角色，其中三个每次任务都可以选要不要启用、用哪个模型：
 
 | 角色 | 做什么 | 权限 | 默认模型 |
 |---|---|---|---|
-| **总指挥** | 理解需求、拆解、派活、合并、验收、用人话汇报，以及没启用的角色的活 | 主会话的权限 | Claude Code 当前会话的模型（固定） |
+| **总指挥** | 理解需求、拆解、派活、合并、验收、用人话汇报，以及没启用的角色的活 | 主会话的权限 | 当前会话的模型，Claude Code 或 Codex（固定） |
 | **只读顾问** | 独立出一份方案、给界面文案和交互提意见 | 只读 | Gemini `gemini-4-neon`（high） |
 | **写代码** | 在独立的 git 工作台里写接口已定的成块代码 | 只能写工作台，不能联网 | Codex `gpt-6.3-astra`（xhigh，快速） |
 | **审查** | 上线前做结构化代码审查 | 只读 | Codex `gpt-6.2-sol`（high，快速） |
@@ -25,7 +25,7 @@
 | macOS 或 Linux | Windows 未测试 |
 | Python 3.11+ | 只用标准库，无需安装第三方包 |
 | git | 工作台、审查、推送前关卡都基于 git |
-| [Claude Code](https://claude.com/claude-code) | 运行 `/multi-model-team` skill |
+| [Claude Code](https://claude.com/claude-code) 或 Codex 客户端 | 当总指挥，运行 multi-model-team skill；两个都装也可以 |
 | [Codex CLI](https://github.com/openai/codex) | 已登录（`codex login`）。默认的写代码、审查角色和推送前关卡用它 |
 | Antigravity CLI `agy` | 已登录 Google 账号。默认的只读顾问用它 |
 | 终端版 Claude（`claude`） | 可选。想让某个角色用 Claude 时才需要，已登录即可 |
@@ -44,6 +44,7 @@ scripts/install.sh
 
 - 把全部命令软链到 `~/.local/bin`（请确保它在 `PATH` 里）；
 - 把 skill 软链到 `~/.claude/skills/multi-model-team`，可用 `--skills-dir <目录>` 追加其他 skills 目录；
+- 加 `--codex` 时，同时软链到 Codex 的 skills 目录（`~/.codex/skills`，设置了 `CODEX_HOME` 就用它下面的 `skills`）；不加就不动 Codex；
 - 检查 Python、`codex`、`agy`、`claude` 是否可用。
 
 可重复运行；目标位置已有别人的文件时会停下，不会覆盖。
@@ -57,6 +58,18 @@ scripts/install.sh
 ```
 /multi-model-team 给订单服务加优惠券功能，金额按分计算
 ```
+
+在 Codex 客户端里（先用 `scripts/install.sh --codex` 安装，再新开对话）输入：
+
+```
+$multi-model-team 给订单服务加优惠券功能，金额按分计算
+```
+
+两边流程相同，Codex 里有几处不同：
+
+- **会弹窗请你批准**：Codex 的沙箱不能联网，也启动不了其他模型，所以调用各角色的命令要在沙箱外运行。可以逐次批准，也可以对这几个命令选"以后不再询问"。不需要把整个会话切到"完全访问"。忘了申请时，命令会直接说明原因并停下。
+- **用编号提问**：没有选项按钮时，回复编号或一句话即可。
+- **建议把审查换成 Claude**：总指挥和写代码都是 Codex 时，换一家审查更容易发现问题。
 
 skill 只在手动输入时运行，不会被自动触发。流程：
 
@@ -129,8 +142,8 @@ message = "金额一律用整数分，改用 toCents()"
 - **任务内容不进进程参数**：任务、待审改动一律经标准输入传给三家 CLI，同一台机器上的其他账号从进程列表里看不到。
 - **隔离副本怎么保证**：Codex 的只读沙箱默认全盘可读，`--isolate` 时改用只放行副本的读取权限，并在开工前实测一次（不调用模型）；Gemini 的读文件工具不限路径，`--isolate` 时加一条禁读原目录的规则。Codex 不能同时用 `--isolate` 和 `--resume`：续接会恢复旧会话的工作目录，隔离保证不了，命令会直接拒绝，需要追问时请重新发起。
 - **速度档不影响审查资格**：速度档只是服务优先级，推送关卡判断一次审查算不算数时只看模型和档位。
-- **写代码受限**：只能写工作台，不能联网，不能改 `.git` 和 `.claude`。Codex 用 `workspace-write` 沙箱；Claude 用沙箱加按路径放行的写权限，沙箱起不来就报错而不是裸跑；Gemini 用按路径放行的写规则加沙箱。默认要求工作台干净，便于区分模型的改动。各家沙箱都允许写系统临时目录。
-- **终端版 Claude 被隔离调用**：不读用户和项目的设置文件、不加载 MCP 服务，目标项目里的 `.claude/settings.json` 放宽不了它的权限；会话里的 `ANTHROPIC_*` 等环境变量不会带过去。
+- **写代码受限**：只能写工作台，不能联网，不能改 `.git`、`.claude` 和 `.codex`。Codex 用 `workspace-write` 沙箱；Claude 用沙箱加按路径放行的写权限，沙箱起不来就报错而不是裸跑；Gemini 用按路径放行的写规则加沙箱。默认要求工作台干净，便于区分模型的改动。各家沙箱都允许写系统临时目录。
+- **终端版 Claude 被隔离调用**：不读用户和项目的设置文件、不加载 MCP 服务，目标项目里的 `.claude/settings.json` 放宽不了它的权限；会话里的 `ANTHROPIC_*`、`CODEX_*` 等环境变量不会带过去。
 - **Gemini 写代码的已知局限**：它被权限规则拦住时会悄悄中止却仍报告成功，也不提供执行过的命令清单。`role-work` 会对"没有留下任何改动"和"命令无法核对"给出警告，验收测试必须由总指挥亲自跑。
 - **工作目录路径里有 `( ) [ ] { } * ? ! ,` 时**，Claude 和 Gemini 的写代码角色会拒绝开工：这些字符会让按路径放行的规则失效。
 - **不信汇报**：所有模型的汇报都只作参考，以实际执行的命令、退出码、diff 和 Claude 自己跑的测试为准。

@@ -1,7 +1,7 @@
 [project]
 name = "multi-model-team"
 version = "0.1.0"
-description = "让 Claude、Gemini、Codex 分工协作的 Claude Code skill 与命令行工具"
+description = "让 Claude、Gemini、Codex 分工协作的 skill（Claude Code / Codex）与命令行工具"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"

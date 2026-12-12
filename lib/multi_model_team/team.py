@@ -243,6 +243,7 @@ def main_models(argv: list[str] | None = None) -> int:
     p.add_argument("--json", action="store_true", help="只输出 JSON 结果")
     args = p.parse_args(argv)
     try:
+        c.refuse_codex_sandbox()
         cfg = c.load_config()
     except c.UsageError as e:
         print(f"team-models：{e}")
@@ -432,6 +433,8 @@ def main_config(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
 
     try:
+        if args.cmd in ("save", "probe"):
+            c.refuse_codex_sandbox()
         cfg = c.load_config()
         path = Path(args.file).expanduser() if getattr(args, "file", None) else state_file(cfg)
         if args.cmd == "defaults":

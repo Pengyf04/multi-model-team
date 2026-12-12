@@ -366,6 +366,7 @@ def stamp_valid(section: dict, record: dict, deep_now: bool) -> bool:
 def main(argv: list[str] | None = None, prog: str = "codex-review") -> int:
     args = build_parser(prog).parse_args(argv)
     try:
+        c.refuse_codex_sandbox()
         cfg = c.load_config()
         section = cfg.get("codex_review", {})
         choice = pv.resolve(section, args, "codex", "review")

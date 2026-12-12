@@ -21,7 +21,7 @@ with open(os.environ["FAKE_LOG"], "a", encoding="utf-8") as f:
             os.path.relpath(os.path.join(d, n), os.getcwd()) for d, _, names in os.walk(os.getcwd()) for n in names
         )
     if os.environ.get("FAKE_ENV_DUMP"):
-        record["leaked"] = sorted(k for k in os.environ if k.startswith(("ANTHROPIC_", "CLAUDE")))
+        record["leaked"] = sorted(k for k in os.environ if k.startswith(("ANTHROPIC_", "CLAUDE", "CODEX_")))
     f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 if sys.argv[1:2] == ["models"]:  # team-models 取型号列表

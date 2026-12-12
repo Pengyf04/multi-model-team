@@ -30,6 +30,8 @@ SPEEDS = {"standard": None, "fast": "priority", "ultrafast": "ultrafast"}
 GEMINI_EFFORT = re.compile(r"-(low|medium|high|xhigh|max)$")  # Gemini 的档位写在型号末尾
 GEMINI_READONLY = {"useG1Credits": False, "permissions": {"deny": ["write_file(*)", "command(*)"]}}
 CLAUDE_READ_TOOLS = "Read Grep Glob"
+# 写代码角色不许改的目录：git 内部文件，以及 Claude、Codex 的项目设置（Codex 自己的沙箱本来就拦着这几处）
+PROTECTED_DIRS = (".git", ".claude", ".codex")
 CLAUDE_SANDBOX = {
     "sandbox": {
         "enabled": True,
@@ -209,10 +211,10 @@ def gemini_command(
             "useG1Credits": False,
             "permissions": {
                 "allow": [f"write_file({root}/**)", "command(*)"],
-                # 不许动 git 内部文件（含推送关卡的钩子）和 Claude 的项目设置。
+                # 不许动 git 内部文件（含推送关卡的钩子）和 Claude、Codex 的项目设置。
                 # 命令这一路由 agy 的沙箱把关：2026-12-06 实测，主仓库和链接工作台里
                 # 用命令写 .git/**、改 git config、改名或删除 .git 都被拒绝（operation not permitted）
-                "deny": [f"write_file({root}/.git/**)", f"write_file({root}/.claude/**)"],
+                "deny": [f"write_file({root}/{d}/**)" for d in PROTECTED_DIRS],
             },
         }
     elif isolated_from is not None:
@@ -326,7 +328,7 @@ def claude_command(
         root = rule_path(cwd)
         cmd += ["--tools", f"{CLAUDE_READ_TOOLS} Edit Write Bash"]
         cmd += ["--allowedTools", f"{CLAUDE_READ_TOOLS} Bash Edit(/{root}/**) Write(/{root}/**)"]
-        protected = " ".join(f"{t}(/{root}/{d}/**)" for d in (".git", ".claude") for t in ("Edit", "Write"))
+        protected = " ".join(f"{t}(/{root}/{d}/**)" for d in PROTECTED_DIRS for t in ("Edit", "Write"))
         cmd += ["--disallowedTools", protected, "--settings", json.dumps(CLAUDE_SANDBOX)]
     else:
         cmd += ["--tools", CLAUDE_READ_TOOLS, "--allowedTools", CLAUDE_READ_TOOLS]

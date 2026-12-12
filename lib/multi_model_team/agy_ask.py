@@ -114,6 +114,7 @@ def copy_for_isolation(src: Path) -> tuple[Path, Path]:
 def main(argv: list[str] | None = None, prog: str = "agy-ask") -> int:
     args = build_parser(prog).parse_args(argv)
     try:
+        c.refuse_codex_sandbox()
         cfg = c.load_config()
         section = cfg.get("agy_ask", {})
         choice = pv.resolve(section, args, "gemini", "ask")

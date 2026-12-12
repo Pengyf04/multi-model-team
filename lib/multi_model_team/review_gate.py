@@ -382,6 +382,12 @@ def hook(args) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.action != "status":
+        try:
+            c.refuse_codex_sandbox()
+        except c.UsageError as e:
+            print(f"review-gate：{e}")
+            return c.EXIT_USAGE
     if args.action == "hook":
         return hook(args)
     repo = Path(args.repo).expanduser().resolve()

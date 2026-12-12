@@ -54,7 +54,9 @@ max_rounds = 2
 timeout = "30s"
 deep_path_keywords = ["auth", "pay"]
 ''')
-        self.env = {**os.environ, "MULTI_MODEL_TEAM_CONFIG": str(cfg), "FAKE_LOG": str(self.log)}
+        # 测试可能就跑在 Codex 的沙箱里（写代码、审查角色会跑测试），别让它的变量影响结果
+        outer = {k: v for k, v in os.environ.items() if not k.startswith("CODEX_")}
+        self.env = {**outer, "MULTI_MODEL_TEAM_CONFIG": str(cfg), "FAKE_LOG": str(self.log)}
 
     def run_bin(self, name, *args, env=None, stdin=None):
         res = subprocess.run(
