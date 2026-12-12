@@ -85,13 +85,23 @@ def main(argv: list[str] | None = None, prog: str = "codex-worker") -> int:
             warnings.append(f"有 {len(failed)} 条命令以非零退出码结束，请核对汇报是否如实")
     warnings += [w for w in (pv.model_mismatch(choice, out), pv.denied_warning(out)) if w]
 
+    protected = pv.protected_paths(c.git_changed_paths(wt, head_before))
+
     if out.timed_out:
         status, code, error = "TIMEOUT", c.EXIT_TIMEOUT, f"超过 {timeout} 秒未结束，已终止"
     elif not out.ok:
         status, code = "FAILED", c.EXIT_FAILED
         error = "；".join(str(x) for x in out.errors) or f"{who} 退出码 {out.returncode}"
+    elif protected:
+        status, code = "FAILED", c.EXIT_FAILED
+        error = "改动里有不许写代码角色碰的文件，不能合并"
     else:
         status, code, error = "DONE", c.EXIT_OK, None
+    if protected:
+        warnings.append(
+            f"改动涉及 git、Claude 或 Codex 的设置目录：{'、'.join(protected)}。"
+            "这些设置能让工具自动运行程序，请先在工作台里撤掉再收货"
+        )
 
     stderr_tail = pv.stderr_tail(out)
     commands = out.commands or []
@@ -106,6 +116,7 @@ def main(argv: list[str] | None = None, prog: str = "codex-worker") -> int:
         "worktree": str(wt),
         "thread_id": out.session_id,
         "changed_files": changes,
+        "protected_files": protected,
         "commands": commands,
         "commands_known": out.commands is not None,
         "usage": out.usage,

@@ -272,8 +272,9 @@ class WorkRoleTest(Base):
         self.assertIn("--strict-mcp-config", argv)
         denied = opt(argv, "--disallowedTools")
         for d in (".git", ".claude", ".codex"):
-            self.assertIn(f"Write(/{wt}/{d}/**)", denied)
-            self.assertIn(f"Edit(/{wt}/{d}/**)", denied)
+            for prefix in ("", "**/"):
+                self.assertIn(f"Write(/{wt}/{prefix}{d}/**)", denied)
+                self.assertIn(f"Edit(/{wt}/{prefix}{d}/**)", denied)
         sandbox = json.loads(opt(argv, "--settings"))["sandbox"]
         self.assertEqual(
             (
@@ -328,7 +329,8 @@ class WorkRoleTest(Base):
         perms = json.loads(opt(argv, "--settings"))["permissions"]
         wt = self.repo.resolve()
         self.assertEqual(perms["allow"], [f"write_file({wt}/**)", "command(*)"])
-        self.assertEqual(perms["deny"], [f"write_file({wt}/{d}/**)" for d in (".git", ".claude", ".codex")])
+        # 实测 agy 只认目录本身，带 /** 的禁写规则不生效
+        self.assertEqual(perms["deny"], [f"write_file({wt}/{d})" for d in (".git", ".claude", ".codex")])
         self.assertIn("--sandbox", argv)
         self.assertEqual(opt(argv, "--mode"), "accept-edits")
         self.assertNotIn("--dangerously-skip-permissions", argv)
@@ -359,7 +361,8 @@ class WorkRoleTest(Base):
         self.run_bin("role-ask", str(self.repo), "问题", *claude, env={**env, "FAKE_ENV_DUMP": "1"})
         self.assertEqual(len(self.calls()), 3)
         for call in self.calls():
-            self.assertEqual(call["leaked"], ["CODEX_HOME"], "当前会话的身份、密钥类变量不能带给别家 CLI")
+            own = ["CODEX_API_KEY"] if "exec" in call["argv"] else []  # 登录凭据只给 Codex 自己
+            self.assertEqual(call["leaked"], [*own, "CODEX_HOME"], "当前会话的身份、密钥类变量不能带给别家 CLI")
 
     def test_special_characters_in_path_are_refused(self):
         import shutil
@@ -533,7 +536,7 @@ class ReviewRoleTest(Base):
 
         from test_wrappers import BIN
 
-        team = self.tmp / "team.json"
+        team = self.runs / "team.json"
         save = [str(BIN / "team-config"), "save", "--file", str(team)]
         subprocess.run([*save, "--review", "claude:opus:high", "--work", "none"], env=self.env, check=True)
         self.change()

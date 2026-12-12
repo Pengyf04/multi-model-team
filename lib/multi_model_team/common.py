@@ -193,6 +193,11 @@ def child_env() -> dict:
     }
 
 
+def codex_env() -> dict:
+    """给 Codex CLI 用的环境变量：比 child_env 多带它自己的登录凭据（没有本地登录、只靠环境变量认证时要用）。"""
+    return child_env() | {k: os.environ[k] for k in ("CODEX_API_KEY", "CODEX_ACCESS_TOKEN") if k in os.environ}
+
+
 def refuse_codex_sandbox() -> None:
     """总指挥是 Codex 时，命令默认在它的沙箱里跑：不能联网、写不了记录目录、也开不了队员自己的沙箱。
     与其半路报出看不懂的底层错误，不如一开始就说清楚（沙箱外运行时没有这两个变量，2026-12-12 实测）。"""
@@ -247,6 +252,16 @@ def git_head(path: Path) -> str | None:
 
 def git_status_entries(path: Path) -> list[str]:
     return [line for line in git(path, "status", "--porcelain=v1", "-uall").splitlines() if line]
+
+
+def git_changed_paths(path: Path, base: str | None) -> list[str]:
+    """相对 base 改过的全部路径（已提交的、没提交的、新建的），原样不转义；改名算删旧加新。"""
+    out = git(path, "status", "--porcelain=v1", "-z", "-uall", "--no-renames")
+    paths = {entry[3:] for entry in out.split("\0") if entry}
+    if git_head(path) != base:
+        out = git(path, "diff", "--name-only", "-z", "--no-renames", base or empty_tree(path), "HEAD")
+        paths |= {p for p in out.split("\0") if p}
+    return sorted(paths)
 
 
 # ---------- 目录指纹：检测“只读”调用后目录有没有被改 ----------

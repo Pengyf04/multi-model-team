@@ -134,8 +134,8 @@ class TeamConfigTest(Base):
         self.assertFalse([a for a in self.calls()[1]["argv"] if "service_tier" in a], "没选速度档就是标准，不沿用配置")
 
     def test_defaults_and_run_dir_copy(self):
-        res = self.config("save", "--run-dir", str(self.tmp / "task"), "--json")
-        team_file = self.tmp / "task" / "team.json"
+        res = self.config("save", "--run-dir", str(self.runs / "task"), "--json")
+        team_file = self.runs / "task" / "team.json"
         self.assertEqual(json.loads(team_file.read_text())["roles"], json.loads(self.last.read_text())["roles"])
         roles = json.loads(res.stdout)["roles"]
         self.assertEqual((roles["ask"]["provider"], roles["work"]["model"]), ("gemini", "gpt-test"))
@@ -174,10 +174,10 @@ class TeamConfigTest(Base):
         self.assertEqual(saved["work"]["effort"], "xhigh", "没写档位又是默认型号：记下实际会生效的档位")
         shown = json.loads(self.config("show", "--json").stdout)["fingerprint"]
         self.assertIn(shown, self.config("show").stdout)
-        reuse = ["save", "--reuse-last", "--review", "codex:gpt-1:low", "--run-dir", str(self.tmp / "t2")]
+        reuse = ["save", "--reuse-last", "--review", "codex:gpt-1:low", "--run-dir", str(self.runs / "t2")]
         self.assertEqual(self.config(*reuse).returncode, 2, "沿用上次必须说明给用户看过的是哪一份")
         self.assertEqual(self.config(*reuse, "--expect-last", shown).returncode, 0)
-        again = json.loads((self.tmp / "t2" / "team.json").read_text())["roles"]
+        again = json.loads((self.runs / "t2" / "team.json").read_text())["roles"]
         self.assertEqual((again["ask"], again["work"]), (saved["ask"], saved["work"]))
         self.assertEqual(again["review"]["model"], "gpt-1")
         self.last.unlink()
@@ -190,17 +190,17 @@ class TeamConfigTest(Base):
         self.config("save", "--ask", "gemini:gemini-4-neon:high", "--work", "none", "--review", "none")
         shown = json.loads(self.config("show", "--json").stdout)["fingerprint"]
         self.config("save", "--ask", "claude:sonnet:high", "--work", "none", "--review", "none")  # 另一个任务
-        res = self.config("save", "--reuse-last", "--expect-last", shown, "--run-dir", str(self.tmp / "t3"))
+        res = self.config("save", "--reuse-last", "--expect-last", shown, "--run-dir", str(self.runs / "t3"))
         self.assertEqual(res.returncode, 2, res.stdout)
         self.assertIn("变了", res.stdout)
-        self.assertFalse((self.tmp / "t3" / "team.json").exists(), "没确认过的阵容不能落到本次任务里")
+        self.assertFalse((self.runs / "t3" / "team.json").exists(), "没确认过的阵容不能落到本次任务里")
 
     def test_base_file_switches_one_role_of_this_task_without_the_shared_record(self):
         # 推送审查挡回：审查者看不了这份改动、换成 Codex 时，以本次任务的 team.json 为底，不读共用的那份
         mine = ["--ask", "gemini:gemini-4-neon:high", "--work", "none", "--review", "claude:sonnet:high"]
-        self.config("save", *mine, "--run-dir", str(self.tmp / "t4"))
+        self.config("save", *mine, "--run-dir", str(self.runs / "t4"))
         self.config("save", "--ask", "claude:sonnet:high", "--work", "codex:gpt-1", "--review", "none")  # 另一个任务
-        file = self.tmp / "t4" / "team.json"
+        file = self.runs / "t4" / "team.json"
         res = self.config(
             "save", "--base-file", str(file), "--review", "codex:gpt-1:high", "--run-dir", str(file.parent)
         )

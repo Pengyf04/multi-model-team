@@ -30,8 +30,17 @@ SPEEDS = {"standard": None, "fast": "priority", "ultrafast": "ultrafast"}
 GEMINI_EFFORT = re.compile(r"-(low|medium|high|xhigh|max)$")  # Gemini 的档位写在型号末尾
 GEMINI_READONLY = {"useG1Credits": False, "permissions": {"deny": ["write_file(*)", "command(*)"]}}
 CLAUDE_READ_TOOLS = "Read Grep Glob"
-# 写代码角色不许改的目录：git 内部文件，以及 Claude、Codex 的项目设置（Codex 自己的沙箱本来就拦着这几处）
+# 写代码角色不许改的目录：git 内部文件，以及 Claude、Codex 的项目设置。子目录里的同名目录也会被读取，
+# 所以任意层级都拦。用命令写不一定拦得住（各家沙箱只保证根目录那几处），由 role-work 事后再查一遍改动
 PROTECTED_DIRS = (".git", ".claude", ".codex")
+PROTECTED_GLOBS = tuple(f"{prefix}{d}/**" for d in PROTECTED_DIRS for prefix in ("", "**/"))
+
+
+def protected_paths(paths: list[str]) -> list[str]:
+    """挑出落在受保护目录里的改动。不分大小写：macOS 上 .Codex 和 .codex 是同一个目录。"""
+    return sorted({p for p in paths if any(part.casefold() in PROTECTED_DIRS for part in p.split("/"))})
+
+
 CLAUDE_SANDBOX = {
     "sandbox": {
         "enabled": True,
@@ -212,9 +221,11 @@ def gemini_command(
             "permissions": {
                 "allow": [f"write_file({root}/**)", "command(*)"],
                 # 不许动 git 内部文件（含推送关卡的钩子）和 Claude、Codex 的项目设置。
+                # 要写目录本身：2026-12-12 实测（agy 1.5.29），带 /** 的禁写规则不生效，写目录名会连里面的文件一起拦；
+                # 子目录里的同名目录没有通配写法能拦，靠 role-work 事后检查改动
                 # 命令这一路由 agy 的沙箱把关：2026-12-06 实测，主仓库和链接工作台里
                 # 用命令写 .git/**、改 git config、改名或删除 .git 都被拒绝（operation not permitted）
-                "deny": [f"write_file({root}/{d}/**)" for d in PROTECTED_DIRS],
+                "deny": [f"write_file({root}/{d})" for d in PROTECTED_DIRS],
             },
         }
     elif isolated_from is not None:
@@ -328,7 +339,7 @@ def claude_command(
         root = rule_path(cwd)
         cmd += ["--tools", f"{CLAUDE_READ_TOOLS} Edit Write Bash"]
         cmd += ["--allowedTools", f"{CLAUDE_READ_TOOLS} Bash Edit(/{root}/**) Write(/{root}/**)"]
-        protected = " ".join(f"{t}(/{root}/{d}/**)" for d in PROTECTED_DIRS for t in ("Edit", "Write"))
+        protected = " ".join(f"{t}(/{root}/{g})" for g in PROTECTED_GLOBS for t in ("Edit", "Write"))
         cmd += ["--disallowedTools", protected, "--settings", json.dumps(CLAUDE_SANDBOX)]
     else:
         cmd += ["--tools", CLAUDE_READ_TOOLS, "--allowedTools", CLAUDE_READ_TOOLS]
@@ -452,7 +463,7 @@ def run(
                 errors=["Codex 在隔离副本里不能续接会话（续接会恢复旧会话的工作目录，隔离保证不了），没有开工"],
             )
         if isolated:
-            problem = codex_isolation_error(exe, cwd, c.child_env(), isolated_from)
+            problem = codex_isolation_error(exe, cwd, c.codex_env(), isolated_from)
             if problem:
                 return Outcome(
                     ok=False,
@@ -470,7 +481,7 @@ def run(
             stdout_path=events,
             stderr_path=stderr,
             stdin_text=prompt,
-            env=c.child_env(),
+            env=c.codex_env(),
         )
         ev = parse_codex_events(events)
         if last_path.exists():

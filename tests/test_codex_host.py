@@ -2,10 +2,14 @@
 
 import os
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 
 from test_wrappers import BIN, ROOT, Base, git
+
+sys.path.insert(0, str(ROOT / "lib"))
+from multi_model_team import common  # noqa: E402
 
 
 class CodexSandboxTest(Base):
@@ -52,6 +56,48 @@ class CodexSandboxTest(Base):
         )
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("沙箱外运行", res.stdout + res.stderr)
+
+
+class ProtectedDirsTest(Base):
+    def work(self, path, *args):
+        (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
+        role = ["--provider", "gemini", "--model", "g"]
+        return self.run_bin("role-work", str(self.repo), "任务", *role, *args, env={"FAKE_AGY_WRITE": path})
+
+    def test_nested_settings_are_rejected(self):
+        for path in (".codex/config.toml", "模块/.codex/config.toml", "a b/.Claude/settings.json"):
+            with self.subTest(path):
+                code, r, _ = self.work(path, "--allow-dirty")
+                self.assertEqual((code, r["status"]), (1, "FAILED"))
+                self.assertIn(path, r["protected_files"])
+                self.assertTrue(any(path in w for w in r["warnings"]))
+
+    def test_ordinary_changes_pass(self):
+        code, r, _ = self.work("codex/config.toml")
+        self.assertEqual((code, r["status"], r["protected_files"]), (0, "DONE", []))
+
+    def test_committed_settings_are_found(self):
+        base = common.git_head(self.repo)
+        (self.repo / "m/.codex").mkdir(parents=True)
+        (self.repo / "m/.codex/config.toml").write_text("x")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "x")
+        self.assertEqual(common.git_changed_paths(self.repo, base), ["m/.codex/config.toml"])
+
+
+class TeamConfigPathTest(Base):
+    def test_save_never_writes_outside_the_records(self):
+        mine = self.tmp / "mine.json"
+        mine.write_text("keep")
+        link = self.tmp / "runs/x"
+        link.parent.mkdir()
+        link.symlink_to(self.tmp / "elsewhere", target_is_directory=True)
+        (self.tmp / "elsewhere").mkdir()
+        for args in (["--file", str(mine)], ["--file", str(link / "team.json")], ["--run-dir", str(link)]):
+            code, _, res = self.run_bin("team-config", "save", *args)
+            self.assertEqual(code, 2, res.stdout)
+        self.assertEqual(mine.read_text(), "keep")
+        self.assertEqual(list((self.tmp / "elsewhere").iterdir()), [])
 
 
 class InstallTest(Base):

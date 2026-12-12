@@ -156,7 +156,7 @@ def parse_claude_models(text: str) -> list[dict]:
 def list_models(cfg: dict, provider: str) -> list[dict]:
     exe = pv.executable(cfg, provider)
     if provider == "codex":
-        return parse_codex_models(_capture([exe, "debug", "models"], env=c.child_env()))
+        return parse_codex_models(_capture([exe, "debug", "models"], env=c.codex_env()))
     if provider == "gemini":
         return parse_gemini_models(_capture([exe, "models"], env=c.child_env()))
     cmd = [exe, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
@@ -313,6 +313,16 @@ def state_file(cfg: dict) -> Path:
     return Path(cfg["paths"]["runs_root"]).expanduser().parent / "last-team.json"
 
 
+def check_save_target(cfg: dict, target: Path) -> None:
+    """组队只许存成「上次的选择」或记录目录里的 team.json。
+    Codex 用户可能对 team-config 选了"以后不再询问"，不能让它换个参数就覆盖别处的文件。"""
+    real, last = target.resolve(), state_file(cfg)
+    root = Path(cfg["paths"]["runs_root"]).expanduser().resolve()
+    in_records = real.name == "team.json" and real.is_relative_to(root)
+    if not in_records and real != last.parent.resolve() / last.name:
+        raise c.UsageError(f"组队只能存成记录目录（{root}）里的 team.json，没有保存：{target}")
+
+
 def load_team(path: Path) -> dict:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -465,7 +475,9 @@ def main_config(argv: list[str] | None = None) -> int:
                 roles[r] = kept[r] if kept is not None and spec is None else parse_spec(cfg, r, spec or "default")
             team = {"saved_at": _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "roles": roles}
             targets = [path]
+            check_save_target(cfg, path)
             if args.run_dir:
+                check_save_target(cfg, Path(args.run_dir).expanduser() / "team.json")  # 建目录、改权限之前就要查
                 targets.append(c.make_run_dir(cfg, "team", args.run_dir, Path.cwd()) / "team.json")
             for target in targets:
                 target.parent.mkdir(parents=True, exist_ok=True)
