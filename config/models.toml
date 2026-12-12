@@ -1,6 +1,6 @@
 # multi-model-team 模型与调用配置
 # 模型名、档位、路径只在这里改。可用 MULTI_MODEL_TEAM_CONFIG 环境变量指向另一份配置。
-# 模型名均为 2026-11-24 实测可用（agy models / codex exec -m）。
+# 模型名均为 2026-11-24 实测可用（agy models / codex exec -m）；gpt-6.3-astra 为 2026-12-12 实测。
 
 [paths]
 # codex / agy 的路径不存在时，会自动回退到 PATH 里找同名命令
@@ -26,7 +26,7 @@ kill_grace = "60s"
 
 [codex_worker]
 provider = "codex"
-model = "gpt-6.2-astra"
+model = "gpt-6.3-astra"
 effort = "xhigh"
 # 速度档（只有 Codex 有）：standard 标准 / fast 快速（用量消耗更多）/ ultrafast 超快（仅部分模型）
 speed = "fast"

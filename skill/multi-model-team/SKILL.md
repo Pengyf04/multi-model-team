@@ -16,7 +16,7 @@ disable-model-invocation: true
 |---|---|---|---|---|
 | 总指挥（你） | 拆解、前端与视觉、小改动、胶水代码、验收、合并、汇报，以及没人承担的角色的活 | 当前会话的权限 | 自己做 | 当前会话模型，固定，不可取消 |
 | 只读顾问 | 大方案独立出一份；界面文案与交互顾问 | 只读，不能写文件、不能执行会改东西的命令 | `role-ask` | Gemini `gemini-4-neon`（high） |
-| 写代码 | 接口已定死、和页面无关的成块后端/算法/数据处理/性能 | 只能写自己的工作台，不能联网 | `role-work` | Codex `gpt-6.2-astra`（xhigh，快速） |
+| 写代码 | 接口已定死、和页面无关的成块后端/算法/数据处理/性能 | 只能写自己的工作台，不能联网 | `role-work` | Codex `gpt-6.3-astra`（xhigh，快速） |
 | 审查 | 上线前两级审查（挡上线 / 建议） | 只读，按固定格式输出 | `role-review` | Codex `gpt-6.2-sol`（high，快速；改动涉及钱、权限、对外消息时自动升 xhigh） |
 
 权限只由角色决定，和选哪个模型无关。三类模型的脾气（派活和读结果时要记得）：
@@ -109,7 +109,7 @@ team-config probe --file $RUN/team.json
 
 用户选「沿用上次」时用 `team-config save --reuse-last --expect-last <指纹> --run-dir $RUN`，指纹是第 3 步 `team-config show` 给出、你展示给用户看的那一份的。「上次的选择」是所有任务共用的，用户确认期间可能被另一个任务改掉：命令报"变了"就重新 `team-config show`，把新的内容给用户看过、重新确认，不要自己换个指纹重试；上次启用、这次关掉的角色再加上 `--<角色> none`，不要手抄上次的型号。
 
-`<选择>` 的写法：`default`、`none`，或 `类别:型号[:档位[:速度档]]`，例如 `codex:gpt-6.2-astra:xhigh:fast`、`gemini:gemini-4-neon:high`、`claude:sonnet:high`。
+`<选择>` 的写法：`default`、`none`，或 `类别:型号[:档位[:速度档]]`，例如 `codex:gpt-6.3-astra:xhigh:fast`、`gemini:gemini-4-neon:high`、`claude:sonnet:high`。
 探测有调不通的，把原因告诉用户并请他换一个（回到第 3 步只改那个角色）；全部调通后，用一张表向用户复述最终阵容（角色、模型、档位、速度档、没启用的角色由谁承担），然后进入 [1]。
 
 ### [1] 理解与分级

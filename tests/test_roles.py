@@ -241,7 +241,7 @@ class WorkRoleTest(Base):
         self.assertEqual((cfg["agy_ask"]["provider"], cfg["agy_ask"]["model"]), ("gemini", "gemini-4-neon-high"))
         w, rv = cfg["codex_worker"], cfg["codex_review"]
         self.assertEqual(
-            (w["provider"], w["model"], w["effort"], w["speed"]), ("codex", "gpt-6.2-astra", "xhigh", "fast")
+            (w["provider"], w["model"], w["effort"], w["speed"]), ("codex", "gpt-6.3-astra", "xhigh", "fast")
         )
         self.assertEqual(
             (rv["provider"], rv["model"], rv["effort"], rv["speed"]), ("codex", "gpt-6.2-sol", "high", "fast")
