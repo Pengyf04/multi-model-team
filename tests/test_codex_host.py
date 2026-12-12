@@ -65,7 +65,12 @@ class ProtectedDirsTest(Base):
         return self.run_bin("role-work", str(self.repo), "任务", *role, *args, env={"FAKE_AGY_WRITE": path})
 
     def test_nested_settings_are_rejected(self):
-        for path in (".codex/config.toml", "模块/.codex/config.toml", "a b/.Claude/settings.json"):
+        for path in (
+            ".codex/config.toml",
+            ".agents/skills/x/SKILL.md",
+            "模块/.codex/config.toml",
+            "a b/.Claude/settings.json",
+        ):
             with self.subTest(path):
                 code, r, _ = self.work(path, "--allow-dirty")
                 self.assertEqual((code, r["status"]), (1, "FAILED"))
@@ -83,6 +88,26 @@ class ProtectedDirsTest(Base):
         self.assertEqual((code, r["protected_files"]), (0, []), "原本就有的、没动过的不算")
         code, r, _ = self.work("m/.codex/config.toml", "--allow-dirty")
         self.assertEqual((code, r["protected_files"]), (1, ["m/.codex/config.toml"]))
+
+    def test_changing_the_target_of_a_linked_setting_is_found(self):
+        (self.repo / "shared/skill").mkdir(parents=True)
+        (self.repo / "shared/codex.toml").write_text("a=1")
+        (self.repo / "shared/skill/SKILL.md").write_text("原文")
+        (self.repo / ".codex").mkdir()
+        (self.repo / ".codex/config.toml").symlink_to("../shared/codex.toml")
+        (self.repo / ".agents").symlink_to("shared", target_is_directory=True)
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "links")
+        code, r, _ = self.work("shared/codex.toml")
+        self.assertEqual((code, r["protected_files"]), (1, [".agents", ".codex/config.toml"]))
+        code, r, _ = self.work("shared/skill/SKILL.md", "--allow-dirty")
+        self.assertEqual((code, r["protected_files"]), (1, [".agents"]))
+
+    def test_earlier_settings_changes_only_warn(self):
+        self.work(".codex/config.toml")
+        code, r, _ = self.work("ok.txt", "--allow-dirty")
+        self.assertEqual((code, r["status"], r["protected_files"]), (0, "DONE", []))
+        self.assertTrue(any("开工前就有" in w and ".codex/config.toml" in w for w in r["warnings"]))
 
     def test_undecodable_file_names_still_give_a_result(self):
         # macOS 的文件系统不许建这种文件名，直接写进 git 的提交里
@@ -128,8 +153,11 @@ class TeamConfigPathTest(Base):
         (self.runs / "t").mkdir(parents=True)
         (self.runs / "t/team.json").write_text("{}")
         (outside / "team.json").symlink_to(self.runs / "t/team.json")
-        code, _, _ = self.run_bin("team-config", "save", "--run-dir", str(outside))
-        self.assertEqual((code, outside.stat().st_mode & 0o777), (2, 0o755))
+        for target in (self.runs / "t/team.json", self.tmp / "last-team.json"):
+            (outside / "team.json").unlink()
+            (outside / "team.json").symlink_to(target)
+            code, _, _ = self.run_bin("team-config", "save", "--run-dir", str(outside))
+            self.assertEqual((code, outside.stat().st_mode & 0o777), (2, 0o755), target)
 
     def test_runs_root_follows_the_config(self):
         res = subprocess.run([str(BIN / "team-config"), "runs-root"], env=self.env, capture_output=True, text=True)

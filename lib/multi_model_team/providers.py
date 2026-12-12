@@ -31,14 +31,33 @@ SPEEDS = {"standard": None, "fast": "priority", "ultrafast": "ultrafast"}
 GEMINI_EFFORT = re.compile(r"-(low|medium|high|xhigh|max)$")  # Gemini 的档位写在型号末尾
 GEMINI_READONLY = {"useG1Credits": False, "permissions": {"deny": ["write_file(*)", "command(*)"]}}
 CLAUDE_READ_TOOLS = "Read Grep Glob"
-# 写代码角色不许改的目录：git 内部文件，以及 Claude、Codex 的项目设置。子目录里的同名目录也会被读取，
-# 所以任意层级都拦。用命令写不一定拦得住（各家沙箱只保证根目录那几处），由 role-work 事后再查一遍改动
-PROTECTED_DIRS = (".git", ".claude", ".codex")
+# 写代码角色不许改的目录：git 内部文件，以及各家工具的项目设置和项目 skill（Codex 从 .agents 读 skill）。
+# 子目录里的同名目录也会被读取，所以任意层级都算。用命令写不一定拦得住（各家沙箱只保证根目录那几处），
+# 由 role-work 事后再查一遍改动
+PROTECTED_DIRS = (".git", ".claude", ".codex", ".agents", ".gemini")
 PROTECTED_GLOBS = tuple(f"{prefix}{d}/**" for d in PROTECTED_DIRS for prefix in ("", "**/"))
 
 
+def _content_digest(path: Path) -> str:
+    """文件的内容指纹；目录则把里面全部文件算在一起（不再跟进里面的链接，免得绕圈）。"""
+    if path.is_file():
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    h = hashlib.sha256()
+    for dirpath, dirnames, filenames in os.walk(path):
+        dirnames.sort()
+        for name in sorted([*filenames, *(d for d in dirnames if os.path.islink(os.path.join(dirpath, d)))]):
+            p = Path(dirpath) / name
+            h.update(os.fsencode(p.relative_to(path)) + b"\0")
+            if p.is_symlink():
+                h.update(os.fsencode(os.readlink(p)) + b"\0")
+            if p.is_file():
+                h.update(hashlib.sha256(p.read_bytes()).digest())
+    return h.hexdigest()
+
+
 def settings_snapshot(root: Path) -> dict[str, str]:
-    """工作台里各层 .claude、.codex 的内容指纹，包括被 git 忽略的：忽略的文件不进 diff，但工具照样会读。"""
+    """工作台里各层设置目录的内容指纹。包括被 git 忽略的（不进 diff，但工具照样会读），
+    符号链接连指向的内容一起算：只改链接指向的文件，设置同样变了。"""
     snap = {}
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d.casefold() != ".git"]
@@ -50,7 +69,7 @@ def settings_snapshot(root: Path) -> dict[str, str]:
                 continue
             try:
                 if p.is_symlink():
-                    mark = f"-> {os.readlink(p)}"
+                    mark = f"-> {os.readlink(p)} {_content_digest(p)}"
                 elif p.is_file():
                     mark = hashlib.sha256(p.read_bytes()).hexdigest()
                 else:
@@ -246,7 +265,7 @@ def gemini_command(
             "useG1Credits": False,
             "permissions": {
                 "allow": [f"write_file({root}/**)", "command(*)"],
-                # 不许动 git 内部文件（含推送关卡的钩子）和 Claude、Codex 的项目设置。
+                # 不许动 git 内部文件（含推送关卡的钩子）和各家工具的项目设置。
                 # 要写目录本身：2026-12-12 实测（agy 1.5.29），带 /** 的禁写规则不生效，写目录名会连里面的文件一起拦；
                 # 子目录里的同名目录没有通配写法能拦，靠 role-work 事后检查改动
                 # 命令这一路由 agy 的沙箱把关：2026-12-06 实测，主仓库和链接工作台里

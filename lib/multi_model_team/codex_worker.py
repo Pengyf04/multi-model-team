@@ -31,6 +31,10 @@ def build_parser(prog: str = "codex-worker") -> argparse.ArgumentParser:
     return p
 
 
+def changed_keys(before: dict, after: dict) -> set:
+    return {k for k in before.keys() | after.keys() if before.get(k) != after.get(k)}
+
+
 def main(argv: list[str] | None = None, prog: str = "codex-worker") -> int:
     args = build_parser(prog).parse_args(argv)
     try:
@@ -58,7 +62,7 @@ def main(argv: list[str] | None = None, prog: str = "codex-worker") -> int:
 
     head_before = c.git_head(wt)
     diff_before = c.git_diff_all(wt, head_before)  # 工作树原本就有改动时（--allow-dirty），靠它判断这次有没有新改动
-    settings_before = pv.settings_snapshot(wt)
+    settings_before, index_before = pv.settings_snapshot(wt), c.git_index(wt)
     out = pv.run(choice, "work", cfg=cfg, cwd=wt, prompt=prompt, timeout=timeout, run_dir=run_dir, resume=args.resume)
 
     head_after = c.git_head(wt)
@@ -86,11 +90,10 @@ def main(argv: list[str] | None = None, prog: str = "codex-worker") -> int:
             warnings.append(f"有 {len(failed)} 条命令以非零退出码结束，请核对汇报是否如实")
     warnings += [w for w in (pv.model_mismatch(choice, out), pv.denied_warning(out)) if w]
 
-    settings_after = pv.settings_snapshot(wt)
-    touched = [
-        k for k in settings_before.keys() | settings_after.keys() if settings_before.get(k) != settings_after.get(k)
-    ]
-    protected = pv.protected_paths([*c.git_changed_paths(wt, head_before), *touched])
+    # 只有这次动过的才算失败；开工前就有的设置改动（上一轮留下的、用户自己的）单独提醒
+    touched = changed_keys(settings_before, pv.settings_snapshot(wt)) | changed_keys(index_before, c.git_index(wt))
+    protected = pv.protected_paths([*touched, *c.git_committed_paths(wt, head_before)])
+    earlier = [p for p in pv.protected_paths(c.git_changed_paths(wt, head_before)) if p not in protected]
 
     if out.timed_out:
         status, code, error = "TIMEOUT", c.EXIT_TIMEOUT, f"超过 {timeout} 秒未结束，已终止"
@@ -104,9 +107,12 @@ def main(argv: list[str] | None = None, prog: str = "codex-worker") -> int:
         status, code, error = "DONE", c.EXIT_OK, None
     if protected:
         warnings.append(
-            f"改动涉及 git、Claude 或 Codex 的设置目录：{'、'.join(protected)}。"
+            f"改动涉及 git 或各家工具的设置目录：{'、'.join(protected)}。"
             "这些设置能让工具自动运行程序，请先在工作台里撤掉再收货"
         )
+
+    if earlier:
+        warnings.append(f"开工前就有没提交的设置改动：{'、'.join(earlier)}。这次没动它们，收货前请确认是不是该留")
 
     stderr_tail = pv.stderr_tail(out)
     commands = out.commands or []

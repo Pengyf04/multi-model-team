@@ -317,12 +317,13 @@ def state_file(cfg: dict) -> Path:
     return Path(cfg["paths"]["runs_root"]).expanduser().parent / "last-team.json"
 
 
-def check_save_target(cfg: dict, target: Path) -> None:
+def check_save_target(cfg: dict, target: Path, allow_last: bool = True) -> None:
     """组队只许存成「上次的选择」或记录目录里的 team.json。
     这条命令会在沙箱外运行，不能让它换个参数就覆盖别处的文件；所在目录会被收紧权限，也要一起查。"""
     real, last, root = target.resolve(), state_file(cfg), runs_root(cfg)
     in_records = real.name == "team.json" and all(p.is_relative_to(root) for p in (real, target.parent.resolve()))
-    if not in_records and real != last.parent.resolve() / last.name:
+    is_last = allow_last and real == last.parent.resolve() / last.name  # 只有主保存目标可以是「上次的选择」
+    if not in_records and not is_last:
         raise c.UsageError(f"组队只能存成记录目录（{root}）里的 team.json，没有保存：{target}")
 
 
@@ -484,7 +485,9 @@ def main_config(argv: list[str] | None = None) -> int:
             targets = [path]
             check_save_target(cfg, path)
             if args.run_dir:
-                check_save_target(cfg, Path(args.run_dir).expanduser() / "team.json")  # 建目录、改权限之前就要查
+                check_save_target(
+                    cfg, Path(args.run_dir).expanduser() / "team.json", allow_last=False
+                )  # 建目录、改权限之前就要查
                 targets.append(c.make_run_dir(cfg, "team", args.run_dir, Path.cwd()) / "team.json")
             for target in targets:
                 target.parent.mkdir(parents=True, exist_ok=True)

@@ -271,7 +271,7 @@ class WorkRoleTest(Base):
         self.assertIn("--restricted", argv)
         self.assertIn("--strict-mcp-config", argv)
         denied = opt(argv, "--disallowedTools")
-        for d in (".git", ".claude", ".codex"):
+        for d in providers.PROTECTED_DIRS:
             for prefix in ("", "**/"):
                 self.assertIn(f"Write(/{wt}/{prefix}{d}/**)", denied)
                 self.assertIn(f"Edit(/{wt}/{prefix}{d}/**)", denied)
@@ -330,7 +330,7 @@ class WorkRoleTest(Base):
         wt = self.repo.resolve()
         self.assertEqual(perms["allow"], [f"write_file({wt}/**)", "command(*)"])
         # 实测 agy 只认目录本身，带 /** 的禁写规则不生效
-        self.assertEqual(perms["deny"], [f"write_file({wt}/{d})" for d in (".git", ".claude", ".codex")])
+        self.assertEqual(perms["deny"], [f"write_file({wt}/{d})" for d in providers.PROTECTED_DIRS])
         self.assertIn("--sandbox", argv)
         self.assertEqual(opt(argv, "--mode"), "accept-edits")
         self.assertNotIn("--dangerously-skip-permissions", argv)

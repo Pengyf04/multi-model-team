@@ -259,10 +259,21 @@ def git_changed_paths(path: Path, base: str | None) -> list[str]:
     """相对 base 改过的全部路径（已提交的、没提交的、新建的），原样不转义；改名算删旧加新。"""
     out = git(path, "status", "--porcelain=v1", "-z", "-uall", "--no-renames")
     paths = {entry[3:] for entry in out.split("\0") if entry}
-    if git_head(path) != base:
-        out = git(path, "diff", "--name-only", "-z", "--no-renames", base or empty_tree(path), "HEAD")
-        paths |= {p for p in out.split("\0") if p}
-    return sorted(paths)
+    return sorted(paths | set(git_committed_paths(path, base)))
+
+
+def git_committed_paths(path: Path, base: str | None) -> list[str]:
+    """base 之后的提交改过的路径。"""
+    if git_head(path) == base:
+        return []
+    out = git(path, "diff", "--name-only", "-z", "--no-renames", base or empty_tree(path), "HEAD")
+    return [p for p in out.split("\0") if p]
+
+
+def git_index(path: Path) -> dict[str, str]:
+    """暂存区里每个路径对应的内容。"""
+    entries = (e.partition("\t") for e in git(path, "ls-files", "-s", "-z").split("\0") if e)
+    return {name: meta for meta, _, name in entries}
 
 
 # ---------- 目录指纹：检测“只读”调用后目录有没有被改 ----------
